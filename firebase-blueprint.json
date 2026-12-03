@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "ISP workspace owned by a verified Google account with bounded multi-email sync access",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "allowedEmails": { "type": "array", "description": "Bounded list (1-10) of verified lowercase Google emails authorized to sync with this workspace" },
+        "namaIsp": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sharePasscodeHash": { "type": "string", "maxLength": 256, "description": "Optional PBKDF2-SHA256 passcode hash required when invited users switch into this shared workspace" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerEmail", "allowedEmails", "namaIsp", "createdAt", "updatedAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Custom username/password operator account inside an ISP workspace",
+      "type": "object",
+      "properties": {
+        "idUser": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-z0-9_\\-]+$" },
+        "passwordHash": { "type": "string", "minLength": 16, "maxLength": 256 },
+        "passwordCipher": { "type": "string", "maxLength": 512 },
+        "namaLengkap": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Kasir", "Teknisi"] },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idUser", "username", "passwordHash", "namaLengkap", "role", "status", "ownerUid", "allowedEmails", "createdAt", "updatedAt"]
+    },
+    "PelangganDoc": {
+      "title": "PelangganDoc",
+      "description": "ISP internet subscriber record",
+      "type": "object",
+      "properties": {
+        "idPelanggan": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "alamat": { "type": "string", "maxLength": 300 },
+        "noWa": { "type": "string", "maxLength": 24 },
+        "paketInternet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "hargaLangganan": { "type": "number" },
+        "tanggalJatuhTempo": { "type": "integer" },
+        "statusLayanan": { "type": "string", "enum": ["Aktif", "Isolir", "Nonaktif"] },
+        "janjiBayar": { "type": "string", "maxLength": 10, "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" },
+        "catatanJanjiBayar": { "type": "string", "maxLength": 200 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idPelanggan", "nama", "alamat", "noWa", "paketInternet", "hargaLangganan", "tanggalJatuhTempo", "statusLayanan", "ownerUid", "allowedEmails", "createdAt", "updatedAt"]
+    },
+    "PembayaranDoc": {
+      "title": "PembayaranDoc",
+      "description": "Monthly internet billing payment transaction",
+      "type": "object",
+      "properties": {
+        "idTransaksi": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggalBayar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "bulanTagihan": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "idPelanggan": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaPelanggan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nominalBayar": { "type": "number" },
+        "metodeBayar": { "type": "string", "enum": ["Tunai", "Transfer Bank", "QRIS"] },
+        "bankTujuan": { "type": "string", "maxLength": 120 },
+        "petugasPenerima": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idTransaksi", "tanggalBayar", "bulanTagihan", "idPelanggan", "namaPelanggan", "nominalBayar", "metodeBayar", "bankTujuan", "petugasPenerima", "catatan", "ownerUid", "allowedEmails", "createdAt"]
+    },
+    "PengeluaranDoc": {
+      "title": "PengeluaranDoc",
+      "description": "Operational expense record",
+      "type": "object",
+      "properties": {
+        "idPengeluaran": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggal": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "kategori": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "keterangan": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "nominal": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idPengeluaran", "tanggal", "kategori", "keterangan", "nominal", "ownerUid", "allowedEmails", "createdAt"]
+    },
+    "PengaturanDoc": {
+      "title": "PengaturanDoc",
+      "description": "Key-value configuration entry inside a workspace",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z0-9_]+$" },
+        "value": { "type": "string", "maxLength": 350000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "ownerUid", "allowedEmails", "updatedAt"]
+    },
+    "PublicInvoiceDoc": {
+      "title": "PublicInvoiceDoc",
+      "description": "Non-PII public invoice snapshot accessible via /exec link",
+      "type": "object",
+      "properties": {
+        "invoiceId": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idPelanggan": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaPelanggan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "paketInternet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tanggalJatuhTempo": { "type": "integer" },
+        "statusLayanan": { "type": "string", "enum": ["Aktif", "Isolir", "Nonaktif"] },
+        "bulan": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "nominal": { "type": "number" },
+        "statusBayar": { "type": "string", "enum": ["LUNAS", "BELUM BAYAR"] },
+        "idTransaksi": { "type": "string", "maxLength": 64 },
+        "tanggalBayar": { "type": "string", "maxLength": 16 },
+        "metodeBayar": { "type": "string", "maxLength": 32 },
+        "ispNama": { "type": "string", "maxLength": 120 },
+        "ispAlamat": { "type": "string", "maxLength": 300 },
+        "ispKontak": { "type": "string", "maxLength": 32 },
+        "infoRekening": { "type": "string", "maxLength": 500 },
+        "daftarBank": { "type": "string", "maxLength": 8000 },
+        "qrisImage": { "type": "string", "maxLength": 350000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceId", "ownerUid", "idPelanggan", "namaPelanggan", "paketInternet", "tanggalJatuhTempo", "statusLayanan", "bulan", "nominal", "statusBayar", "idTransaksi", "tanggalBayar", "metodeBayar", "ispNama", "ispAlamat", "ispKontak", "infoRekening", "daftarBank", "qrisImage", "updatedAt"]
+    },
+    "TestConnection": {
+      "title": "TestConnection",
+      "description": "Non-sensitive connectivity check document",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/test/connection": {
+      "schema": { "$ref": "#/entities/TestConnection" },
+      "description": "Public read-only connectivity check document"
+    },
+    "/workspaces/{ownerUid}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace root owned by verified Firebase user and shared with bounded allowedEmails"
+    },
+    "/workspaces/{ownerUid}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Custom username/password staff accounts within the workspace"
+    },
+    "/workspaces/{ownerUid}/pelanggan/{pelangganId}": {
+      "schema": { "$ref": "#/entities/PelangganDoc" },
+      "description": "ISP subscriber records within the workspace"
+    },
+    "/workspaces/{ownerUid}/pembayaran/{trxId}": {
+      "schema": { "$ref": "#/entities/PembayaranDoc" },
+      "description": "Monthly billing payments within the workspace"
+    },
+    "/workspaces/{ownerUid}/pengeluaran/{expId}": {
+      "schema": { "$ref": "#/entities/PengeluaranDoc" },
+      "description": "Operational expenses within the workspace"
+    },
+    "/workspaces/{ownerUid}/pengaturan/{settingKey}": {
+      "schema": { "$ref": "#/entities/PengaturanDoc" },
+      "description": "Workspace configuration entries"
+    },
+    "/publicInvoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/PublicInvoiceDoc" },
+      "description": "Non-PII single-document public invoice snapshots for customer viewing"
+    }
+  }
+}

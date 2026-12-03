@@ -1,0 +1,1279 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
+import {
+  BarChart3,
+  ChevronDown,
+  CreditCard,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageCircle,
+  Settings,
+  Sparkles,
+  UserCog,
+  Users,
+  Volume2,
+  VolumeX,
+  Wallet,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { auth, testConnection } from './firebase.ts';
+import {
+  checkWorkspaceHasStaff,
+  ensureWorkspaceSeeded,
+  listAccessibleWorkspaces,
+  subscribePelanggan,
+  subscribePembayaran,
+  subscribePengaturan,
+  subscribePengeluaran,
+  subscribeStaffUsers,
+  subscribeWorkspaceMeta,
+  syncPublicInvoiceSnapshot,
+  updatePengaturanDocs,
+} from './services/firestoreService.ts';
+import {
+  speakAiText,
+  speakWithBrowserSpeech,
+  stopAiAudio,
+  unlockAudioPlayback,
+} from './utils/aiVoice.ts';
+import { getCurrentMonth } from './utils/format.ts';
+import { LoginView } from './components/LoginView.tsx';
+import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
+import { DashboardView } from './components/DashboardView.tsx';
+import { PembayaranView } from './components/PembayaranView.tsx';
+import { TagihanWaView } from './components/TagihanWaView.tsx';
+import { PelangganView } from './components/PelangganView.tsx';
+import { PengeluaranLaporanView } from './components/PengeluaranLaporanView.tsx';
+import { PengaturanView } from './components/PengaturanView.tsx';
+import { PetugasView } from './components/PetugasView.tsx';
+import { ResetView } from './components/ResetView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import type {
+  Pelanggan,
+  Pembayaran,
+  Pengeluaran,
+  SettingsMap,
+  ThemeMode,
+  UserAccount,
+  UserRole,
+  WorkspaceSummary,
+} from './types.ts';
+
+type NavKey =
+  | 'dashboard'
+  | 'pembayaran'
+  | 'tagihan'
+  | 'pelanggan'
+  | 'petugas'
+  | 'keuangan'
+  | 'laporan'
+  | 'pengaturan'
+  | 'reset';
+
+interface InvoiceRouteState {
+  active: boolean;
+  workspaceUid?: string;
+  customerId: string;
+  bulan: string;
+  trxId?: string;
+}
+
+interface WelcomeNoticeState {
+  title: string;
+  greeting: string;
+  subtitle: string;
+  voiceStatus: 'idle' | 'speaking' | 'fallback-browser' | 'disabled' | 'error';
+  voiceInfo?: string;
+}
+
+function getTimeSalutation(): string {
+  const hour = new Date().getHours();
+  if (hour >= 4 && hour < 11) return 'Selamat pagi';
+  if (hour >= 11 && hour < 15) return 'Selamat siang';
+  if (hour >= 15 && hour < 18) return 'Selamat sore';
+  return 'Selamat malam';
+}
+
+const STAFF_SESSION_PREFIX = 'netbill_staff_session_';
+const NAV_STORAGE_PREFIX = 'netbill_nav_';
+const BULAN_STORAGE_PREFIX = 'netbill_bulan_';
+const SHARE_UNLOCK_PREFIX = 'netbill_ws_unlock_';
+const PRELOGIN_THEME_KEY = 'netbill_prelogin_theme';
+const VALID_NAV_KEYS: NavKey[] = [
+  'dashboard',
+  'pembayaran',
+  'tagihan',
+  'pelanggan',
+  'petugas',
+  'keuangan',
+  'laporan',
+  'pengaturan',
+  'reset',
+];
+
+function safeStorageGet(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore restricted storage / quota errors
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore restricted storage errors
+  }
+}
+
+function readUnlockedShareMap(fbUid: string): Record<string, string> {
+  try {
+    const raw = safeStorageGet(`${SHARE_UNLOCK_PREFIX}${fbUid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.length > 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function readSavedStaffSession(fbUid: string, workspaceUid: string): UserAccount | null {
+  try {
+    const raw = safeStorageGet(`${STAFF_SESSION_PREFIX}${fbUid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { workspaceUid?: string; user?: UserAccount };
+    if (
+      parsed?.workspaceUid === workspaceUid &&
+      parsed.user &&
+      typeof parsed.user.ID_User === 'string' &&
+      typeof parsed.user.Username === 'string' &&
+      ['Admin', 'Kasir', 'Teknisi'].includes(parsed.user.Role)
+    ) {
+      return parsed.user;
+    }
+  } catch {
+    // ignore corrupted session
+  }
+  return null;
+}
+
+function saveStaffSession(fbUid: string, workspaceUid: string, staffUser: UserAccount): void {
+  const { Password_Cipher: _omit, ...safeUser } = staffUser;
+  safeStorageSet(`${STAFF_SESSION_PREFIX}${fbUid}`, JSON.stringify({ workspaceUid, user: safeUser }));
+}
+
+function clearStaffSession(fbUid: string): void {
+  safeStorageRemove(`${STAFF_SESSION_PREFIX}${fbUid}`);
+  safeStorageRemove(`${NAV_STORAGE_PREFIX}${fbUid}`);
+}
+
+function getInitialInvoiceRoute(): InvoiceRouteState {
+  if (typeof window === 'undefined') {
+    return { active: false, customerId: '', bulan: getCurrentMonth() };
+  }
+  const path = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  const w = params.get('w') || '';
+  const id = params.get('id') || '';
+  const trx = params.get('trx') || '';
+  const bulan = params.get('bulan') || getCurrentMonth();
+  const isExec = path === '/exec' || path.endsWith('/exec') || params.has('invoice');
+  if (isExec || (id && !params.has('app'))) {
+    return {
+      active: true,
+      workspaceUid: w || undefined,
+      customerId: id || 'PLG-001',
+      bulan,
+      trxId: trx || undefined,
+    };
+  }
+  return { active: false, customerId: '', bulan: getCurrentMonth() };
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [accessibleWorkspaces, setAccessibleWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [selectedWorkspaceUid, setSelectedWorkspaceUid] = useState('');
+  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceSummary | null>(null);
+  const [unlockedShareMap, setUnlockedShareMap] = useState<Record<string, string>>({});
+  const [hasStaff, setHasStaff] = useState(false);
+
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
+  const [bulan, setBulan] = useState(getCurrentMonth());
+
+  const [pelangganList, setPelangganList] = useState<Pelanggan[]>([]);
+  const [pembayaranList, setPembayaranList] = useState<Pembayaran[]>([]);
+  const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
+  const [staffUsers, setStaffUsers] = useState<UserAccount[]>([]);
+  const [settings, setSettings] = useState<Partial<SettingsMap>>({
+    NAMA_ISP: 'NetBill Pro',
+    THEME_MODE: 'dark',
+    AI_VOICE_ENABLED: 'true',
+    AI_VOICE_NAME: 'Kore',
+    AI_VOICE_ENGINE: 'gemini',
+  });
+
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    const preLogin = safeStorageGet(PRELOGIN_THEME_KEY);
+    if (preLogin === 'light' || preLogin === 'dark' || preLogin === 'glass') return preLogin;
+    const saved = safeStorageGet('netbill_theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'glass') return saved;
+    return 'dark';
+  });
+  const pendingPreLoginThemeRef = useRef<ThemeMode | null>(
+    (() => {
+      const saved = safeStorageGet(PRELOGIN_THEME_KEY);
+      return saved === 'light' || saved === 'dark' || saved === 'glass' ? saved : null;
+    })()
+  );
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [logoutMenuOpen, setLogoutMenuOpen] = useState(false);
+  const logoutMenuRef = useRef<HTMLDivElement | null>(null);
+  const [preselectedCustomer, setPreselectedCustomer] = useState<Pelanggan | null>(null);
+  const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
+  const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
+
+  useEffect(() => {
+    if (!logoutMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (logoutMenuRef.current && !logoutMenuRef.current.contains(e.target as Node)) {
+        setLogoutMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [logoutMenuOpen]);
+
+  useEffect(() => {
+    void testConnection();
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPublicInvoice(getInitialInvoiceRoute());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openPublicInvoiceView = useCallback((next: Omit<InvoiceRouteState, 'active'>) => {
+    const params = new URLSearchParams();
+    if (next.workspaceUid) params.set('w', next.workspaceUid);
+    if (next.customerId) params.set('id', next.customerId);
+    if (next.bulan) params.set('bulan', next.bulan);
+    if (next.trxId) params.set('trx', next.trxId);
+    const nextUrl = `/exec?${params.toString()}`;
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', nextUrl);
+    }
+    setPublicInvoice({
+      active: true,
+      workspaceUid: next.workspaceUid,
+      customerId: next.customerId || 'PLG-001',
+      bulan: next.bulan || getCurrentMonth(),
+      trxId: next.trxId,
+    });
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove('dark', 'glass-mode');
+    if (themeMode === 'dark') {
+      root.classList.add('dark');
+    } else if (themeMode === 'glass') {
+      root.classList.add('dark', 'glass-mode');
+    }
+    safeStorageSet('netbill_theme', themeMode);
+  }, [themeMode]);
+
+  const refreshWorkspaces = useCallback(async (fbUser: FirebaseUser | null) => {
+    if (!fbUser) return;
+    const list = await listAccessibleWorkspaces(fbUser.uid, fbUser.email || '');
+    setAccessibleWorkspaces(list);
+    setSelectedWorkspaceUid((prev) => {
+      const savedWs = safeStorageGet(`netbill_ws_${fbUser.uid}`);
+      if (prev && list.some((w) => w.ownerUid === prev)) return prev;
+      if (savedWs && list.some((w) => w.ownerUid === savedWs)) return savedWs;
+      return fbUser.uid;
+    });
+  }, []);
+
+  const initializeFirebaseWorkspace = useCallback(
+    async (fbUser: FirebaseUser | null) => {
+      if (!fbUser) return;
+      setWorkspaceLoading(true);
+      setWorkspaceError('');
+      try {
+        const res = await ensureWorkspaceSeeded(fbUser.uid, fbUser.email || '');
+        if (res.seededDefaultStaff) {
+          setHasStaff(true);
+        }
+        await refreshWorkspaces(fbUser);
+      } catch (err) {
+        setWorkspaceError(
+          (err as Error).message || 'Gagal menyiapkan ruang kerja Cloud Firestore. Silakan coba lagi.'
+        );
+      } finally {
+        setWorkspaceLoading(false);
+      }
+    },
+    [refreshWorkspaces]
+  );
+
+  // Listen to Firebase Auth state (Google Cloud Workspace session)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setFirebaseUser(null);
+        setUser(null);
+        setHasStaff(false);
+        setWorkspaceError('');
+        setAccessibleWorkspaces([]);
+        setSelectedWorkspaceUid('');
+        setActiveWorkspace(null);
+        setUnlockedShareMap({});
+        setPelangganList([]);
+        setPembayaranList([]);
+        setPengeluaranList([]);
+        setStaffUsers([]);
+        setAuthReady(true);
+        return;
+      }
+
+      const savedWs = safeStorageGet(`netbill_ws_${fbUser.uid}`) || fbUser.uid;
+      const savedStaff = readSavedStaffSession(fbUser.uid, savedWs);
+      const savedNav = safeStorageGet(`${NAV_STORAGE_PREFIX}${fbUser.uid}`) as NavKey | null;
+      const savedBulan = safeStorageGet(`${BULAN_STORAGE_PREFIX}${fbUser.uid}`);
+
+      setUnlockedShareMap(readUnlockedShareMap(fbUser.uid));
+      setSelectedWorkspaceUid(savedWs);
+      if (savedStaff) {
+        setUser(savedStaff);
+        setHasStaff(true);
+      }
+      if (savedNav && VALID_NAV_KEYS.includes(savedNav)) {
+        setActiveNav(savedNav);
+      }
+      if (savedBulan && /^\d{4}-\d{2}$/.test(savedBulan)) {
+        setBulan(savedBulan);
+      }
+
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+
+      await initializeFirebaseWorkspace(fbUser);
+    });
+    return () => unsub();
+  }, [initializeFirebaseWorkspace]);
+
+  // Check staff readiness & subscribe workspace metadata whenever selectedWorkspaceUid changes
+  useEffect(() => {
+    if (!firebaseUser || !selectedWorkspaceUid) return;
+    safeStorageSet(`netbill_ws_${firebaseUser.uid}`, selectedWorkspaceUid);
+    setWorkspaceLoading(true);
+    setWorkspaceError('');
+    checkWorkspaceHasStaff(selectedWorkspaceUid)
+      .then((exists) => setHasStaff(exists))
+      .catch((err) => {
+        setHasStaff(false);
+        setWorkspaceError(
+          (err as Error).message || 'Gagal memeriksa data staff di ruang kerja ini.'
+        );
+      })
+      .finally(() => setWorkspaceLoading(false));
+
+    const unsubMeta = subscribeWorkspaceMeta(selectedWorkspaceUid, firebaseUser.uid, (meta) => {
+      setActiveWorkspace(meta);
+      if (meta) {
+        setAccessibleWorkspaces((prev) => {
+          const exists = prev.some((w) => w.ownerUid === meta.ownerUid);
+          if (!exists) return [...prev, meta];
+          return prev.map((w) => (w.ownerUid === meta.ownerUid ? meta : w));
+        });
+      }
+    });
+
+    return () => unsubMeta();
+  }, [firebaseUser?.uid, selectedWorkspaceUid]);
+
+  const activeWorkspaceUid = selectedWorkspaceUid || firebaseUser?.uid || '';
+
+  // Attach real-time Firestore listeners once both Google workspace & custom username login succeed
+  useEffect(() => {
+    if (!firebaseUser || !user || !activeWorkspaceUid) return;
+    const uid = activeWorkspaceUid;
+    const unsub1 = subscribePelanggan(uid, setPelangganList);
+    const unsub2 = subscribePembayaran(uid, setPembayaranList);
+    const unsub3 = subscribePengeluaran(uid, setPengeluaranList);
+    const unsub4 = subscribePengaturan(uid, (map) => {
+      const pendingPreLogin = pendingPreLoginThemeRef.current;
+      if (pendingPreLogin) {
+        setThemeMode(pendingPreLogin);
+        setSettings({ ...map, THEME_MODE: pendingPreLogin });
+        if (map.THEME_MODE === pendingPreLogin) {
+          pendingPreLoginThemeRef.current = null;
+          safeStorageRemove(PRELOGIN_THEME_KEY);
+        } else {
+          updatePengaturanDocs(uid, { THEME_MODE: pendingPreLogin }).catch(() => {});
+        }
+        return;
+      }
+      setSettings(map);
+      if (map.THEME_MODE === 'light' || map.THEME_MODE === 'dark' || map.THEME_MODE === 'glass') {
+        setThemeMode(map.THEME_MODE);
+      }
+    });
+    const unsub5 = subscribeStaffUsers(uid, setStaffUsers);
+
+    return () => {
+      unsub1();
+      unsub2();
+      unsub3();
+      unsub4();
+      unsub5();
+    };
+  }, [firebaseUser?.uid, user?.ID_User, activeWorkspaceUid]);
+
+  // Persist active navigation and period per Google account so refresh stays in place
+  useEffect(() => {
+    if (!firebaseUser || !user) return;
+    safeStorageSet(`${NAV_STORAGE_PREFIX}${firebaseUser.uid}`, activeNav);
+  }, [firebaseUser?.uid, user?.ID_User, activeNav]);
+
+  useEffect(() => {
+    if (!firebaseUser || !user) return;
+    safeStorageSet(`${BULAN_STORAGE_PREFIX}${firebaseUser.uid}`, bulan);
+  }, [firebaseUser?.uid, user?.ID_User, bulan]);
+
+  const isWorkspaceUnlocked = useCallback(
+    (ws: WorkspaceSummary | null): boolean => {
+      if (!ws || ws.isOwner || !ws.hasSharePasscode || !ws.sharePasscodeHash) return true;
+      return unlockedShareMap[ws.ownerUid] === ws.sharePasscodeHash;
+    },
+    [unlockedShareMap]
+  );
+
+  const handleUnlockWorkspace = useCallback(
+    (ws: WorkspaceSummary) => {
+      if (!firebaseUser || !ws.sharePasscodeHash) return;
+      setUnlockedShareMap((prev) => {
+        const next = { ...prev, [ws.ownerUid]: ws.sharePasscodeHash || '' };
+        try {
+          localStorage.setItem(`${SHARE_UNLOCK_PREFIX}${firebaseUser.uid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [firebaseUser?.uid]
+  );
+
+  // Verify restored staff session against live Firestore staff list & share passcode lock
+  useEffect(() => {
+    if (!firebaseUser || !user || !activeWorkspaceUid) return;
+    const currentWs =
+      activeWorkspace?.ownerUid === activeWorkspaceUid
+        ? activeWorkspace
+        : accessibleWorkspaces.find((w) => w.ownerUid === activeWorkspaceUid) || null;
+    if (currentWs && !isWorkspaceUnlocked(currentWs)) {
+      clearStaffSession(firebaseUser.uid);
+      setUser(null);
+      setActiveNav('dashboard');
+      return;
+    }
+    try {
+      const raw = safeStorageGet(`${STAFF_SESSION_PREFIX}${firebaseUser.uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { workspaceUid?: string };
+        if (parsed?.workspaceUid && parsed.workspaceUid !== activeWorkspaceUid) {
+          clearStaffSession(firebaseUser.uid);
+          setUser(null);
+          setActiveNav('dashboard');
+          return;
+        }
+      }
+    } catch {
+      // ignore storage access errors
+    }
+    if (staffUsers.length === 0) return;
+    const matched = staffUsers.find((s) => s.ID_User === user.ID_User);
+    if (!matched || matched.Status !== 'Aktif') {
+      clearStaffSession(firebaseUser.uid);
+      setUser(null);
+      setActiveNav('dashboard');
+      return;
+    }
+    if (
+      matched.Username !== user.Username ||
+      matched.Nama_Lengkap !== user.Nama_Lengkap ||
+      matched.Role !== user.Role ||
+      matched.Status !== user.Status
+    ) {
+      const { Password_Cipher: _omit, ...safeMatched } = matched;
+      setUser(safeMatched);
+      saveStaffSession(firebaseUser.uid, activeWorkspaceUid, safeMatched);
+    }
+  }, [
+    firebaseUser?.uid,
+    user,
+    activeWorkspaceUid,
+    activeWorkspace,
+    accessibleWorkspaces,
+    isWorkspaceUnlocked,
+    staffUsers,
+  ]);
+
+  const handleThemeChange = (nextMode: ThemeMode) => {
+    setThemeMode(nextMode);
+    safeStorageSet('netbill_theme', nextMode);
+    if (firebaseUser && user && activeWorkspaceUid) {
+      pendingPreLoginThemeRef.current = null;
+      safeStorageRemove(PRELOGIN_THEME_KEY);
+      updatePengaturanDocs(activeWorkspaceUid, { THEME_MODE: nextMode }).catch(() => {});
+    } else {
+      pendingPreLoginThemeRef.current = nextMode;
+      safeStorageSet(PRELOGIN_THEME_KEY, nextMode);
+    }
+  };
+
+  const triggerWelcomeGreeting = useCallback(
+    async (loggedInUser: UserAccount, ispNama: string, autoSpeak: boolean) => {
+      const salutation = getTimeSalutation();
+      const greeting = `${salutation}, ${loggedInUser.Nama_Lengkap}. Selamat datang di ${ispNama} sebagai ${loggedInUser.Role}. Semoga aktivitas operasional hari ini berjalan lancar.`;
+      const title = `${salutation}, ${loggedInUser.Nama_Lengkap}`;
+      const subtitle = `${loggedInUser.Role} · ${ispNama}`;
+
+      if (!autoSpeak) {
+        setWelcomeNotice({
+          title,
+          greeting,
+          subtitle,
+          voiceStatus: 'disabled',
+        });
+        return;
+      }
+
+      const preferredEngine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+      setWelcomeNotice({
+        title,
+        greeting,
+        subtitle,
+        voiceStatus: 'speaking',
+      });
+
+      try {
+        await speakAiText(
+          greeting,
+          settings.AI_VOICE_NAME || 'Kore',
+          'Asisten resepsionis ISP berbahasa Indonesia yang ramah, hangat, dan profesional',
+          preferredEngine,
+          () => {
+            setWelcomeNotice((prev) =>
+              prev && prev.voiceStatus === 'speaking' ? { ...prev, voiceStatus: 'idle' } : prev
+            );
+          }
+        );
+      } catch (err) {
+        const errMsg = (err as Error).message || 'Suara Gemini AI tidak tersedia.';
+        if (preferredEngine === 'gemini') {
+          try {
+            setWelcomeNotice((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    voiceStatus: 'fallback-browser',
+                    voiceInfo: `${errMsg} Ucapan selamat datang diputar dengan Suara Browser (id-ID).`,
+                  }
+                : prev
+            );
+            await speakWithBrowserSpeech(greeting, () => {
+              setWelcomeNotice((prev) =>
+                prev && prev.voiceStatus === 'speaking' ? { ...prev, voiceStatus: 'idle' } : prev
+              );
+            });
+            return;
+          } catch (browserErr) {
+            setWelcomeNotice((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    voiceStatus: 'error',
+                    voiceInfo: `${errMsg} (${(browserErr as Error).message})`,
+                  }
+                : prev
+            );
+            return;
+          }
+        }
+        setWelcomeNotice((prev) =>
+          prev ? { ...prev, voiceStatus: 'error', voiceInfo: errMsg } : prev
+        );
+      }
+    },
+    [settings.AI_VOICE_ENGINE, settings.AI_VOICE_NAME]
+  );
+
+  const handleSwitchWorkspace = (nextUid: string) => {
+    if (!firebaseUser || nextUid === activeWorkspaceUid) return;
+    stopAiAudio();
+    setWelcomeNotice(null);
+    clearStaffSession(firebaseUser.uid);
+    setUser(null);
+    setPelangganList([]);
+    setPembayaranList([]);
+    setPengeluaranList([]);
+    setStaffUsers([]);
+    setSelectedWorkspaceUid(nextUid);
+    setActiveNav('dashboard');
+    setMobileDrawerOpen(false);
+  };
+
+  const handleLogoutUser = () => {
+    stopAiAudio();
+    setWelcomeNotice(null);
+    if (firebaseUser) {
+      clearStaffSession(firebaseUser.uid);
+    }
+    setUser(null);
+    setActiveNav('dashboard');
+    setMobileDrawerOpen(false);
+    setLogoutMenuOpen(false);
+  };
+
+  const handleLogoutGoogle = async () => {
+    stopAiAudio();
+    setWelcomeNotice(null);
+    if (firebaseUser) {
+      clearStaffSession(firebaseUser.uid);
+      safeStorageRemove(`netbill_ws_${firebaseUser.uid}`);
+      safeStorageRemove(`${BULAN_STORAGE_PREFIX}${firebaseUser.uid}`);
+      safeStorageRemove(`${SHARE_UNLOCK_PREFIX}${firebaseUser.uid}`);
+    }
+    setUnlockedShareMap({});
+    setUser(null);
+    setActiveNav('dashboard');
+    setMobileDrawerOpen(false);
+    setLogoutMenuOpen(false);
+    await signOut(auth);
+  };
+
+  const navItems = useMemo(() => {
+    const role: UserRole = user?.Role || 'Kasir';
+    const all: Array<{
+      key: NavKey;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      roles: UserRole[];
+    }> = [
+      { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['Admin', 'Kasir', 'Teknisi'] },
+      { key: 'pembayaran', label: 'Pembayaran', icon: CreditCard, roles: ['Admin', 'Kasir'] },
+      { key: 'tagihan', label: 'Tagihan WA', icon: MessageCircle, roles: ['Admin', 'Kasir', 'Teknisi'] },
+      { key: 'pelanggan', label: 'Pelanggan', icon: Users, roles: ['Admin', 'Teknisi'] },
+      { key: 'petugas', label: 'Username Petugas', icon: UserCog, roles: ['Admin'] },
+      { key: 'keuangan', label: 'Keuangan', icon: Wallet, roles: ['Admin'] },
+      { key: 'laporan', label: 'Laporan', icon: BarChart3, roles: ['Admin'] },
+      { key: 'pengaturan', label: 'Pengaturan', icon: Settings, roles: ['Admin', 'Kasir', 'Teknisi'] },
+    ];
+    return all.filter((item) => item.roles.includes(role));
+  }, [user?.Role]);
+
+  useEffect(() => {
+    if (!user) return;
+    const isAllowedResetSubView = activeNav === 'reset' && user.Role === 'Admin';
+    if (!navItems.some((item) => item.key === activeNav) && !isAllowedResetSubView) {
+      setActiveNav('dashboard');
+    }
+  }, [user, navItems, activeNav]);
+
+  // Public Online Invoice (/exec) view accessible without authentication
+  if (publicInvoice.active) {
+    return (
+      <PublicInvoiceView
+        workspaceUid={publicInvoice.workspaceUid || activeWorkspaceUid || undefined}
+        customerId={publicInvoice.customerId}
+        bulan={publicInvoice.bulan}
+        trxId={publicInvoice.trxId}
+      />
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center">
+        <div className="text-sm font-medium text-[var(--text-muted)]">Memuat NetBill Pro...</div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || !user) {
+    return (
+      <>
+        <LoginView
+          firebaseUser={firebaseUser}
+          workspaces={accessibleWorkspaces}
+          selectedWorkspaceUid={activeWorkspaceUid}
+          onSelectWorkspace={(uid) => setSelectedWorkspaceUid(uid)}
+          onRefreshWorkspaces={() => refreshWorkspaces(firebaseUser)}
+          isWorkspaceUnlocked={isWorkspaceUnlocked}
+          onUnlockWorkspace={handleUnlockWorkspace}
+          hasStaff={hasStaff}
+          workspaceLoading={workspaceLoading}
+          workspaceError={workspaceError}
+          onRetryWorkspace={async () => {
+            await initializeFirebaseWorkspace(firebaseUser);
+            if (selectedWorkspaceUid) {
+              try {
+                const exists = await checkWorkspaceHasStaff(selectedWorkspaceUid);
+                setHasStaff(exists);
+              } catch (err) {
+                setWorkspaceError((err as Error).message || 'Gagal memeriksa staff.');
+              }
+            }
+          }}
+          themeMode={themeMode}
+          onThemeChange={handleThemeChange}
+          onAuthenticated={(u) => {
+            setUser(u);
+            setHasStaff(true);
+            setActiveNav('dashboard');
+            if (firebaseUser) {
+              saveStaffSession(firebaseUser.uid, activeWorkspaceUid, u);
+              safeStorageSet(`${NAV_STORAGE_PREFIX}${firebaseUser.uid}`, 'dashboard');
+              if (pendingPreLoginThemeRef.current && activeWorkspaceUid) {
+                updatePengaturanDocs(activeWorkspaceUid, {
+                  THEME_MODE: pendingPreLoginThemeRef.current,
+                }).catch(() => {});
+              }
+            }
+            const matchedWs =
+              activeWorkspace?.ownerUid === activeWorkspaceUid
+                ? activeWorkspace
+                : accessibleWorkspaces.find((w) => w.ownerUid === activeWorkspaceUid) || null;
+            const ispNama =
+              (settings.NAMA_ISP && settings.NAMA_ISP !== 'NetBill Pro'
+                ? settings.NAMA_ISP
+                : matchedWs?.namaIsp) || 'NetBill Pro';
+            void triggerWelcomeGreeting(u, ispNama, settings.AI_VOICE_ENABLED !== 'false');
+          }}
+          onOpenSampleInvoice={() => {
+            openPublicInvoiceView({
+              workspaceUid: activeWorkspaceUid || undefined,
+              customerId: 'PLG-001',
+              bulan: getCurrentMonth(),
+            });
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const currentNavLabel =
+    activeNav === 'reset'
+      ? 'Pengaturan / Reset Aplikasi'
+      : navItems.find((n) => n.key === activeNav)?.label || 'Dashboard';
+  const ownerUid = activeWorkspaceUid;
+
+  const SidebarContent = () => (
+    <div className="flex flex-col h-full justify-between p-4">
+      <div className="space-y-6">
+        <div className="flex items-center justify-between px-2 pt-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center shrink-0">
+              <Wifi className="w-4 h-4 text-white" />
+            </div>
+            <span className="text-base font-bold tracking-tight truncate">
+              {settings.NAMA_ISP || 'NetBill Pro'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)]"
+            aria-label="Tutup menu"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active =
+              activeNav === item.key || (item.key === 'pengaturan' && activeNav === 'reset');
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setActiveNav(item.key);
+                  setMobileDrawerOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="space-y-3 pt-4 border-t border-[var(--border-hairline)]">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-lg border app-surface-muted">
+          {(['light', 'dark', 'glass'] as ThemeMode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => handleThemeChange(m)}
+              className={`py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                themeMode === m
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {m === 'light' ? 'Cerah' : m === 'dark' ? 'Gelap' : 'Glass'}
+            </button>
+          ))}
+        </div>
+
+        <div className="px-2 py-1 space-y-0.5">
+          <div className="text-xs font-bold truncate">{user.Nama_Lengkap}</div>
+          <div className="text-[11px] text-[var(--text-muted)]">
+            {user.Role} · @{user.Username}
+          </div>
+          {activeWorkspace && (
+            <div className="text-[10px] text-emerald-500 truncate">
+              {activeWorkspace.isOwner
+                ? `Sync: ${activeWorkspace.ownerEmail}`
+                : `Sync Ruang Kerja: ${activeWorkspace.ownerEmail}`}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleLogoutUser}
+            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border app-surface-muted text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+          >
+            <UserCog className="w-3.5 h-3.5 shrink-0" />
+            <span>Ganti User</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLogoutGoogle()}
+            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-red-500/35 bg-red-500/10 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Logout Akun</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen relative flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {themeMode === 'glass' && (
+        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
+          <img
+            src="/src/assets/images/network_glass_backdrop_1796214760321.jpg"
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover opacity-45 scale-105 saturate-150"
+          />
+          <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-emerald-400/25 blur-3xl" />
+          <div className="absolute top-1/3 -right-24 w-[28rem] h-[28rem] rounded-full bg-sky-400/25 blur-3xl" />
+          <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-indigo-500/25 blur-3xl" />
+          <div className="absolute inset-0 bg-gradient-to-br from-cyan-950/20 via-transparent to-indigo-950/35" />
+        </div>
+      )}
+
+      <aside className="hidden lg:block w-64 shrink-0 border-r app-sidebar sticky top-0 h-screen z-20">
+        <SidebarContent />
+      </aside>
+
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative w-64 max-w-[80vw] h-full border-r app-sidebar z-10">
+            <SidebarContent />
+          </aside>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col relative z-10">
+        <header className="h-14 border-b border-[var(--border-hairline)] app-surface px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 no-print">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="lg:hidden p-2 rounded-lg border app-surface-muted cursor-pointer"
+              aria-label="Buka menu navigasi"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm truncate">
+              <span className="text-[var(--text-muted)] hidden sm:inline">NetBill Pro</span>
+              <span className="text-[var(--text-muted)] hidden sm:inline">/</span>
+              <span className="font-bold truncate">{currentNavLabel}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={async () => {
+                const sampleCust = pelangganList[0];
+                if (sampleCust) {
+                  const sampleTrx =
+                    pembayaranList.find(
+                      (p) => p.ID_Pelanggan === sampleCust.ID_Pelanggan && p.Bulan_Tagihan === bulan
+                    ) || null;
+                  await syncPublicInvoiceSnapshot(
+                    ownerUid,
+                    sampleCust,
+                    bulan,
+                    sampleTrx,
+                    settings
+                  ).catch(() => {});
+                  openPublicInvoiceView({
+                    workspaceUid: ownerUid,
+                    customerId: sampleCust.ID_Pelanggan,
+                    bulan,
+                    trxId: sampleTrx?.ID_Transaksi,
+                  });
+                } else {
+                  openPublicInvoiceView({
+                    workspaceUid: ownerUid,
+                    customerId: 'PLG-001',
+                    bulan,
+                  });
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg border app-surface-muted text-xs font-semibold hover:opacity-85 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Preview Invoice /exec
+            </button>
+
+            <div className="relative" ref={logoutMenuRef}>
+              <button
+                type="button"
+                onClick={() => setLogoutMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/35 bg-red-500/10 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Logout</span>
+                <ChevronDown className="w-3 h-3" />
+              </button>
+
+              {logoutMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 rounded-xl border app-surface shadow-xl p-2 space-y-1 z-50">
+                  <div className="px-2.5 py-1.5 border-b border-[var(--border-hairline)]">
+                    <div className="text-xs font-bold truncate">{user.Nama_Lengkap}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      @{user.Username} · {firebaseUser.email}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLogoutUser}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-[var(--bg-surface-muted)] text-left cursor-pointer"
+                  >
+                    <UserCog className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Ganti Username Petugas</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogoutGoogle()}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/15 text-left cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span>Logout Akun Google</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {welcomeNotice && (
+            <div className="mb-6 p-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{welcomeNotice.title}</span>
+                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                    · {welcomeNotice.subtitle}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {welcomeNotice.greeting}
+                </p>
+                {welcomeNotice.voiceInfo && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                    {welcomeNotice.voiceInfo}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {welcomeNotice.voiceStatus === 'speaking' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopAiAudio();
+                      setWelcomeNotice((prev) =>
+                        prev ? { ...prev, voiceStatus: 'idle' } : prev
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Hentikan Suara</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioPlayback();
+                      const ispNama =
+                        (settings.NAMA_ISP && settings.NAMA_ISP !== 'NetBill Pro'
+                          ? settings.NAMA_ISP
+                          : activeWorkspace?.namaIsp) || 'NetBill Pro';
+                      void triggerWelcomeGreeting(user, ispNama, true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface text-xs font-semibold hover:opacity-85 cursor-pointer whitespace-nowrap"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Putar Ucapan</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAiAudio();
+                    setWelcomeNotice(null);
+                  }}
+                  aria-label="Tutup ucapan selamat datang"
+                  className="p-1.5 rounded-lg border app-surface text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeNav === 'dashboard' && (
+            <DashboardView
+              ownerUid={ownerUid}
+              bulan={bulan}
+              onBulanChange={setBulan}
+              pelangganList={pelangganList}
+              pembayaranList={pembayaranList}
+              pengeluaranList={pengeluaranList}
+              settings={settings}
+              themeMode={themeMode}
+              userRole={user.Role}
+              onQuickPay={(cust) => {
+                setPreselectedCustomer(cust);
+                setActiveNav('pembayaran');
+              }}
+              onOpenPublicInvoice={(customerId, m) =>
+                openPublicInvoiceView({ workspaceUid: ownerUid, customerId, bulan: m })
+              }
+            />
+          )}
+
+          {activeNav === 'pembayaran' && (user.Role === 'Admin' || user.Role === 'Kasir') && (
+            <PembayaranView
+              ownerUid={ownerUid}
+              petugasName={user.Nama_Lengkap}
+              bulan={bulan}
+              onBulanChange={setBulan}
+              customers={pelangganList}
+              allTransactions={pembayaranList}
+              settings={settings}
+              userRole={user.Role}
+              preselectedCustomer={preselectedCustomer}
+              onClearPreselected={() => setPreselectedCustomer(null)}
+            />
+          )}
+
+          {activeNav === 'tagihan' && (
+            <TagihanWaView
+              ownerUid={ownerUid}
+              bulan={bulan}
+              onBulanChange={setBulan}
+              customers={pelangganList}
+              allTransactions={pembayaranList}
+              settings={settings}
+              userRole={user.Role}
+              onOpenPublicInvoice={(customerId, m, trxId) =>
+                openPublicInvoiceView({
+                  workspaceUid: ownerUid,
+                  customerId,
+                  bulan: m,
+                  trxId,
+                })
+              }
+            />
+          )}
+
+          {activeNav === 'pelanggan' && (user.Role === 'Admin' || user.Role === 'Teknisi') && (
+            <PelangganView
+              ownerUid={ownerUid}
+              customers={pelangganList}
+              pembayaranList={pembayaranList}
+              pengeluaranList={pengeluaranList}
+              staffList={staffUsers}
+              settings={settings}
+              userRole={user.Role}
+            />
+          )}
+
+          {activeNav === 'petugas' && user.Role === 'Admin' && (
+            <PetugasView
+              ownerUid={ownerUid}
+              currentUserId={user.ID_User}
+              staffUsers={staffUsers}
+              userRole={user.Role}
+            />
+          )}
+
+          {activeNav === 'keuangan' && user.Role === 'Admin' && (
+            <PengeluaranLaporanView
+              ownerUid={ownerUid}
+              mode="keuangan"
+              bulan={bulan}
+              onBulanChange={setBulan}
+              allExpenses={pengeluaranList}
+              allTransactions={pembayaranList}
+              customers={pelangganList}
+            />
+          )}
+
+          {activeNav === 'laporan' && user.Role === 'Admin' && (
+            <PengeluaranLaporanView
+              ownerUid={ownerUid}
+              mode="laporan"
+              bulan={bulan}
+              onBulanChange={setBulan}
+              allExpenses={pengeluaranList}
+              allTransactions={pembayaranList}
+              customers={pelangganList}
+            />
+          )}
+
+          {activeNav === 'pengaturan' && (
+            <PengaturanView
+              ownerUid={ownerUid}
+              currentUserEmail={firebaseUser.email || ''}
+              activeWorkspace={activeWorkspace}
+              accessibleWorkspaces={accessibleWorkspaces}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onRefreshWorkspaces={() => refreshWorkspaces(firebaseUser)}
+              isWorkspaceUnlocked={isWorkspaceUnlocked}
+              onUnlockWorkspace={handleUnlockWorkspace}
+              settings={settings}
+              themeMode={themeMode}
+              onThemeChange={handleThemeChange}
+              userRole={user.Role}
+              onOpenResetMenu={() => setActiveNav('reset')}
+            />
+          )}
+
+          {activeNav === 'reset' && user.Role === 'Admin' && (
+            <ResetView
+              ownerUid={ownerUid}
+              currentStaffId={user.ID_User}
+              pelangganCount={pelangganList.length}
+              pembayaranCount={pembayaranList.length}
+              pengeluaranCount={pengeluaranList.length}
+              staffCount={staffUsers.length}
+              onBackToSettings={() => setActiveNav('pengaturan')}
+              onResetComplete={(deletedAllStaff) => {
+                setPelangganList([]);
+                setPembayaranList([]);
+                setPengeluaranList([]);
+                setPreselectedCustomer(null);
+                const freshMonth = getCurrentMonth();
+                setBulan(freshMonth);
+                if (firebaseUser) {
+                  safeStorageSet(`${BULAN_STORAGE_PREFIX}${firebaseUser.uid}`, freshMonth);
+                  safeStorageSet(`${NAV_STORAGE_PREFIX}${firebaseUser.uid}`, 'dashboard');
+                }
+                if (deletedAllStaff) {
+                  setStaffUsers([]);
+                  setHasStaff(false);
+                  if (firebaseUser) {
+                    clearStaffSession(firebaseUser.uid);
+                  }
+                  setUser(null);
+                  setActiveNav('dashboard');
+                }
+              }}
+            />
+          )}
+
+          {!navItems.some((item) => item.key === activeNav) &&
+            !(activeNav === 'reset' && user.Role === 'Admin') && (
+            <DashboardView
+              ownerUid={ownerUid}
+              bulan={bulan}
+              onBulanChange={setBulan}
+              pelangganList={pelangganList}
+              pembayaranList={pembayaranList}
+              pengeluaranList={pengeluaranList}
+              settings={settings}
+              themeMode={themeMode}
+              userRole={user.Role}
+              onQuickPay={(cust) => {
+                setPreselectedCustomer(cust);
+                setActiveNav('pembayaran');
+              }}
+              onOpenPublicInvoice={(customerId, m) =>
+                openPublicInvoiceView({ workspaceUid: ownerUid, customerId, bulan: m })
+              }
+            />
+          )}
+        </main>
+      </div>
+      <OfflineIndicator />
+    </div>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Aplikasi Bilink.net Pro",
+  "description": "Aplikasi manajemen pelanggan, pembayaran tagihan, struk thermal, penagihan WhatsApp, invoice online publik, dan asisten suara AI untuk ISP \u0026 RT-RW Net.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

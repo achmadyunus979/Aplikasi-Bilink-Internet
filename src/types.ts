@@ -1,0 +1,129 @@
+export type UserRole = 'Admin' | 'Kasir' | 'Teknisi';
+export type UserStatus = 'Aktif' | 'Nonaktif';
+export type ServiceStatus = 'Aktif' | 'Isolir' | 'Nonaktif';
+export type PaymentMethod = 'Tunai' | 'Transfer Bank' | 'QRIS';
+export type ThemeMode = 'dark' | 'light' | 'glass';
+export type AiVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+export type ThermalPaperWidth = '58mm' | '80mm';
+export type ThermalPrintMode = 'bluetooth' | 'browser';
+
+export interface UserAccount {
+  ID_User: string;
+  Username: string;
+  Nama_Lengkap: string;
+  Role: UserRole;
+  Status: UserStatus;
+  Password_Cipher?: string;
+}
+
+export interface WorkspaceSummary {
+  ownerUid: string;
+  ownerEmail: string;
+  namaIsp: string;
+  allowedEmails: string[];
+  isOwner: boolean;
+  hasSharePasscode?: boolean;
+  sharePasscodeHash?: string;
+}
+
+export interface Pelanggan {
+  ID_Pelanggan: string;
+  Nama: string;
+  Alamat: string;
+  No_WA: string;
+  Paket_Internet: string;
+  Harga_Langganan: number;
+  Tanggal_Jatuh_Tempo: number;
+  Status_Layanan: ServiceStatus;
+  Janji_Bayar?: string;
+  Catatan_Janji_Bayar?: string;
+}
+
+export interface Pembayaran {
+  ID_Transaksi: string;
+  Tanggal_Bayar: string;
+  Bulan_Tagihan: string;
+  ID_Pelanggan: string;
+  Nama_Pelanggan: string;
+  Nominal_Bayar: number;
+  Metode_Bayar: PaymentMethod;
+  Bank_Tujuan?: string;
+  Petugas_Penerima: string;
+  Catatan: string;
+}
+
+export interface Pengeluaran {
+  ID_Pengeluaran: string;
+  Tanggal: string;
+  Kategori: string;
+  Keterangan: string;
+  Nominal: number;
+}
+
+export interface BankAccount {
+  bank: string;
+  noRek: string;
+  atasNama: string;
+}
+
+export interface SettingsMap {
+  NAMA_ISP: string;
+  ALAMAT_ISP: string;
+  KONTAK_ISP: string;
+  DAFTAR_BANK: string;
+  QRIS_IMAGE: string;
+  LINK_INVOICE_BASE: string;
+  INFO_REKENING: string;
+  TEMPLATE_TAGIHAN_WA: string;
+  TEMPLATE_LUNAS_WA: string;
+  THEME_MODE: ThemeMode;
+  AI_VOICE_ENABLED: string;
+  AI_VOICE_NAME: AiVoiceName;
+  AI_VOICE_ENGINE: 'gemini' | 'browser';
+  THERMAL_PRINT_MODE: ThermalPrintMode;
+  THERMAL_PAPER_WIDTH: ThermalPaperWidth;
+  THERMAL_BT_DEVICE_ID: string;
+  THERMAL_BT_DEVICE_NAME: string;
+  THERMAL_BT_SERVICE_UUID: string;
+  THERMAL_BT_CHAR_UUID: string;
+  THERMAL_AUTO_PRINT: string;
+  THERMAL_FOOTER: string;
+  [key: string]: string;
+}
+
+export interface DashboardSummary {
+  bulan: string;
+  totalPelanggan: number;
+  pelangganAktif: number;
+  pelangganIsolir: number;
+  pelangganNonaktif: number;
+  pemasukanPeriode: number;
+  jumlahTransaksiPeriode: number;
+  totalPengeluaranPeriode: number;
+  totalTunggakan: number;
+  jumlahMenunggak: number;
+  labaBersih: number;
+  pelangganMenunggak: Pelanggan[];
+  chart6Bulan: Array<{
+    bulan: string;
+    label: string;
+    pemasukan: number;
+    pengeluaran: number;
+  }>;
+}
+
+export interface PublicInvoiceData {
+  pelanggan: Pelanggan;
+  bulan: string;
+  pembayaran: Pembayaran | null;
+  status: 'LUNAS' | 'BELUM BAYAR';
+  isp: {
+    nama: string;
+    alamat: string;
+    kontak: string;
+    infoRekening: string;
+    daftarBank: BankAccount[];
+    qrisImage: string;
+    linkInvoiceBase: string;
+  };
+}

@@ -1,0 +1,420 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core security helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedEmail() {
+      return isVerified() && request.auth.token.email is string;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasEmailInList(emails) {
+      return isVerifiedEmail() && emails is list && request.auth.token.email in emails;
+    }
+
+    function existingHasEmail(data) {
+      return data != null && 'allowedEmails' in data && hasEmailInList(data.allowedEmails);
+    }
+
+    function isValidAllowedEmails(emails) {
+      return emails is list
+        && emails.size() >= 1
+        && emails.size() <= 10
+        && emails[0] is string
+        && emails[0].size() >= 3
+        && emails[0].size() <= 200;
+    }
+
+    function isWorkspaceOwner(ownerUid) {
+      return isVerified() && request.auth.uid == ownerUid;
+    }
+
+    function workspaceExists(ownerUid) {
+      return exists(/databases/$(database)/documents/workspaces/$(ownerUid));
+    }
+
+    function workspaceData(ownerUid) {
+      return get(/databases/$(database)/documents/workspaces/$(ownerUid)).data;
+    }
+
+    function isWorkspaceMember(ownerUid) {
+      return isWorkspaceOwner(ownerUid)
+        || (workspaceExists(ownerUid)
+          && 'allowedEmails' in workspaceData(ownerUid)
+          && hasEmailInList(workspaceData(ownerUid).allowedEmails));
+    }
+
+    // Validation blueprints
+    function isValidWorkspace(data, ownerUid) {
+      return data.keys().hasAll(['ownerUid', 'ownerEmail', 'allowedEmails', 'namaIsp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'ownerEmail', 'allowedEmails', 'namaIsp', 'sharePasscodeHash', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.ownerEmail in data.allowedEmails
+        && data.namaIsp is string && data.namaIsp.size() >= 1 && data.namaIsp.size() <= 120
+        && (!('sharePasscodeHash' in data) || (data.sharePasscodeHash is string && data.sharePasscodeHash.size() <= 256))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffUser(data, ownerUid, staffId) {
+      return data.keys().hasAll(['idUser', 'username', 'passwordHash', 'namaLengkap', 'role', 'status', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['idUser', 'username', 'passwordHash', 'passwordCipher', 'namaLengkap', 'role', 'status', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.idUser is string && data.idUser == staffId && data.idUser.size() >= 3 && data.idUser.size() <= 64 && data.idUser.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 64 && data.username.matches('^[a-z0-9_\\-]+$')
+        && data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 256
+        && (!('passwordCipher' in data) || (data.passwordCipher is string && data.passwordCipher.size() <= 512))
+        && data.namaLengkap is string && data.namaLengkap.size() >= 1 && data.namaLengkap.size() <= 120
+        && data.role in ['Admin', 'Kasir', 'Teknisi']
+        && data.status in ['Aktif', 'Nonaktif']
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPelanggan(data, ownerUid, pelangganId) {
+      return data.keys().hasAll(['idPelanggan', 'nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['idPelanggan', 'nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.idPelanggan is string && data.idPelanggan == pelangganId && data.idPelanggan.size() >= 3 && data.idPelanggan.size() <= 64 && data.idPelanggan.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120
+        && data.alamat is string && data.alamat.size() <= 300
+        && data.noWa is string && data.noWa.size() <= 24
+        && data.paketInternet is string && data.paketInternet.size() >= 1 && data.paketInternet.size() <= 100
+        && data.hargaLangganan is number && data.hargaLangganan >= 0
+        && data.tanggalJatuhTempo is int && data.tanggalJatuhTempo >= 1 && data.tanggalJatuhTempo <= 28
+        && data.statusLayanan in ['Aktif', 'Isolir', 'Nonaktif']
+        && (!('janjiBayar' in data) || (data.janjiBayar is string && data.janjiBayar.size() <= 10 && (data.janjiBayar == '' || data.janjiBayar.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+        && (!('catatanJanjiBayar' in data) || (data.catatanJanjiBayar is string && data.catatanJanjiBayar.size() <= 200))
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPembayaran(data, ownerUid, trxId) {
+      return data.keys().hasAll(['idTransaksi', 'tanggalBayar', 'bulanTagihan', 'idPelanggan', 'namaPelanggan', 'nominalBayar', 'metodeBayar', 'bankTujuan', 'petugasPenerima', 'catatan', 'ownerUid', 'allowedEmails', 'createdAt'])
+        && data.keys().hasOnly(['idTransaksi', 'tanggalBayar', 'bulanTagihan', 'idPelanggan', 'namaPelanggan', 'nominalBayar', 'metodeBayar', 'bankTujuan', 'petugasPenerima', 'catatan', 'ownerUid', 'allowedEmails', 'createdAt'])
+        && data.idTransaksi is string && data.idTransaksi == trxId && data.idTransaksi.size() >= 5 && data.idTransaksi.size() <= 64 && data.idTransaksi.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.tanggalBayar is string && data.tanggalBayar.size() == 10 && data.tanggalBayar.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.bulanTagihan is string && data.bulanTagihan.size() == 7 && data.bulanTagihan.matches('^\\d{4}-\\d{2}$')
+        && data.idPelanggan is string && data.idPelanggan.size() >= 3 && data.idPelanggan.size() <= 64 && data.idPelanggan.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.namaPelanggan is string && data.namaPelanggan.size() >= 1 && data.namaPelanggan.size() <= 120
+        && data.nominalBayar is number && data.nominalBayar >= 0
+        && data.metodeBayar in ['Tunai', 'Transfer Bank', 'QRIS']
+        && data.bankTujuan is string && data.bankTujuan.size() <= 120
+        && data.petugasPenerima is string && data.petugasPenerima.size() >= 1 && data.petugasPenerima.size() <= 120
+        && data.catatan is string && data.catatan.size() <= 300
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPengeluaran(data, ownerUid, expId) {
+      return data.keys().hasAll(['idPengeluaran', 'tanggal', 'kategori', 'keterangan', 'nominal', 'ownerUid', 'allowedEmails', 'createdAt'])
+        && data.keys().hasOnly(['idPengeluaran', 'tanggal', 'kategori', 'keterangan', 'nominal', 'ownerUid', 'allowedEmails', 'createdAt'])
+        && data.idPengeluaran is string && data.idPengeluaran == expId && data.idPengeluaran.size() >= 3 && data.idPengeluaran.size() <= 64 && data.idPengeluaran.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.tanggal is string && data.tanggal.size() == 10 && data.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.kategori is string && data.kategori.size() >= 1 && data.kategori.size() <= 100
+        && data.keterangan is string && data.keterangan.size() >= 1 && data.keterangan.size() <= 300
+        && data.nominal is number && data.nominal >= 0
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPengaturan(data, ownerUid, settingKey) {
+      return data.keys().hasAll(['key', 'value', 'ownerUid', 'allowedEmails', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'value', 'ownerUid', 'allowedEmails', 'updatedAt'])
+        && data.key is string && data.key == settingKey && data.key.size() >= 1 && data.key.size() <= 64 && data.key.matches('^[A-Z0-9_]+$')
+        && data.value is string && data.value.size() <= 350000
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicInvoice(data, invoiceId) {
+      return data.keys().hasAll(['invoiceId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'bulan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'bulan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt'])
+        && data.invoiceId is string && data.invoiceId == invoiceId && data.invoiceId.size() >= 5 && data.invoiceId.size() <= 128 && data.invoiceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.idPelanggan is string && data.idPelanggan.size() >= 3 && data.idPelanggan.size() <= 64 && data.idPelanggan.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.namaPelanggan is string && data.namaPelanggan.size() >= 1 && data.namaPelanggan.size() <= 120
+        && data.paketInternet is string && data.paketInternet.size() >= 1 && data.paketInternet.size() <= 100
+        && data.tanggalJatuhTempo is int && data.tanggalJatuhTempo >= 1 && data.tanggalJatuhTempo <= 28
+        && data.statusLayanan in ['Aktif', 'Isolir', 'Nonaktif']
+        && data.bulan is string && data.bulan.size() == 7 && data.bulan.matches('^\\d{4}-\\d{2}$')
+        && data.nominal is number && data.nominal >= 0
+        && data.statusBayar in ['LUNAS', 'BELUM BAYAR']
+        && data.idTransaksi is string && data.idTransaksi.size() <= 64
+        && data.tanggalBayar is string && data.tanggalBayar.size() <= 16
+        && data.metodeBayar is string && data.metodeBayar.size() <= 32
+        && data.ispNama is string && data.ispNama.size() <= 120
+        && data.ispAlamat is string && data.ispAlamat.size() <= 300
+        && data.ispKontak is string && data.ispKontak.size() <= 32
+        && data.infoRekening is string && data.infoRekening.size() <= 500
+        && data.daftarBank is string && data.daftarBank.size() <= 8000
+        && data.qrisImage is string && data.qrisImage.size() <= 350000
+        && data.updatedAt is timestamp;
+    }
+
+    // Boot connection check
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Workspace root & subcollections
+    match /workspaces/{ownerUid} {
+      allow get: if isValidId(ownerUid) && (isWorkspaceOwner(ownerUid) || (resource != null && existingHasEmail(existing())));
+      allow list: if isVerified() && (
+        existing().ownerUid == request.auth.uid
+        || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+      );
+      allow create: if isValidId(ownerUid)
+        && isWorkspaceOwner(ownerUid)
+        && isValidWorkspace(incoming(), ownerUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ownerUid)
+        && isWorkspaceOwner(ownerUid)
+        && isValidWorkspace(incoming(), ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaIsp', 'ownerEmail', 'allowedEmails', 'sharePasscodeHash', 'updatedAt']);
+      allow delete: if false;
+
+      match /staff/{staffId} {
+        allow get: if isValidId(ownerUid) && isValidId(staffId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(staffId)
+          && workspaceExists(ownerUid)
+          && isValidStaffUser(incoming(), ownerUid, staffId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(staffId)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidStaffUser(incoming(), ownerUid, staffId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idUser == existing().idUser
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              incoming().updatedAt == request.time
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'passwordHash', 'passwordCipher', 'namaLengkap', 'role', 'status', 'updatedAt'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(ownerUid) && isValidId(staffId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+      }
+
+      match /pelanggan/{pelangganId} {
+        allow get: if isValidId(ownerUid) && isValidId(pelangganId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(pelangganId)
+          && workspaceExists(ownerUid)
+          && isValidPelanggan(incoming(), ownerUid, pelangganId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(pelangganId)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidPelanggan(incoming(), ownerUid, pelangganId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idPelanggan == existing().idPelanggan
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              incoming().updatedAt == request.time
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'updatedAt'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(ownerUid) && isValidId(pelangganId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+      }
+
+      match /pembayaran/{trxId} {
+        allow get: if isValidId(ownerUid) && isValidId(trxId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(trxId)
+          && workspaceExists(ownerUid)
+          && isValidPembayaran(incoming(), ownerUid, trxId)
+          && incoming().createdAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(trxId)
+          && isWorkspaceOwner(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidPembayaran(incoming(), ownerUid, trxId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idTransaksi == existing().idTransaksi
+          && incoming().createdAt == existing().createdAt
+          && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+          && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails']);
+        allow delete: if isValidId(ownerUid) && isValidId(trxId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+      }
+
+      match /pengeluaran/{expId} {
+        allow get: if isValidId(ownerUid) && isValidId(expId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(expId)
+          && workspaceExists(ownerUid)
+          && isValidPengeluaran(incoming(), ownerUid, expId)
+          && incoming().createdAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(expId)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidPengeluaran(incoming(), ownerUid, expId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idPengeluaran == existing().idPengeluaran
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['tanggal', 'kategori', 'keterangan', 'nominal'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails'])
+            )
+          );
+        allow delete: if isValidId(ownerUid) && isValidId(expId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+      }
+
+      match /pengaturan/{settingKey} {
+        allow get: if isValidId(ownerUid) && isValidId(settingKey) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(settingKey)
+          && workspaceExists(ownerUid)
+          && isValidPengaturan(incoming(), ownerUid, settingKey)
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(settingKey)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidPengaturan(incoming(), ownerUid, settingKey)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().key == existing().key
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'updatedAt'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'allowedEmails', 'updatedAt'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+    }
+
+    // Non-PII public invoice snapshots (single-document get only, no list)
+    match /publicInvoices/{invoiceId} {
+      allow get: if isValidId(invoiceId);
+      allow list: if false;
+      allow create: if isValidId(invoiceId)
+        && isVerified()
+        && isWorkspaceMember(incoming().ownerUid)
+        && isValidPublicInvoice(incoming(), invoiceId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(invoiceId)
+        && isVerified()
+        && isWorkspaceMember(existing().ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && isValidPublicInvoice(incoming(), invoiceId)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt']);
+      allow delete: if isValidId(invoiceId) && isVerified() && isWorkspaceMember(existing().ownerUid);
+    }
+  }
+}

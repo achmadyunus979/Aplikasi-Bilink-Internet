@@ -1,0 +1,1980 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { normalizeWaNumber, parseBankList } from '../utils/format.ts';
+import type {
+  DashboardSummary,
+  Pelanggan,
+  Pembayaran,
+  Pengeluaran,
+  PublicInvoiceData,
+  ServiceStatus,
+  SettingsMap,
+  UserAccount,
+  UserRole,
+  UserStatus,
+  WorkspaceSummary,
+} from '../types.ts';
+import type { FiveSheetPayload } from '../utils/sheetExport.ts';
+
+export interface StaffDocRecord extends UserAccount {
+  PasswordHash: string;
+}
+
+const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
+  ['NAMA_ISP', 'Nusantara Fiber Net'],
+  ['ALAMAT_ISP', 'Jl. Merdeka Raya No. 45, Kec. Sukamaju'],
+  ['KONTAK_ISP', '6281234567890'],
+  [
+    'DAFTAR_BANK',
+    JSON.stringify([
+      { bank: 'BCA', noRek: '8820194421', atasNama: 'PT Nusantara Fiber Net' },
+      { bank: 'BRI', noRek: '004101098211503', atasNama: 'PT Nusantara Fiber Net' },
+      { bank: 'Mandiri', noRek: '1370019284712', atasNama: 'PT Nusantara Fiber Net' },
+    ]),
+  ],
+  ['QRIS_IMAGE', ''],
+  ['LINK_INVOICE_BASE', ''],
+  ['INFO_REKENING', 'Sertakan ID Pelanggan di berita transfer untuk verifikasi instan.'],
+  [
+    'TEMPLATE_TAGIHAN_WA',
+    'Halo Bapak/Ibu *{nama}*,\n\nKami informasikan tagihan internet *{paket}* untuk periode *{bulan}* sebesar *{nominal}* (jatuh tempo {jatuh_tempo}).\n\nPembayaran dapat dilakukan melalui:\n{rekening}\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}\n\nTerima kasih telah berlangganan.',
+  ],
+  [
+    'TEMPLATE_LUNAS_WA',
+    'Terima kasih Bapak/Ibu *{nama}*!\n\nPembayaran tagihan internet periode *{bulan}* sebesar *{nominal}* via *{metode}* telah kami terima.\nNo. Transaksi: *{trx}*\n\nCetak/unduh struk invoice Anda di:\n{link_invoice}\n\nLayanan internet Anda tetap aktif lancar.',
+  ],
+  ['THEME_MODE', 'dark'],
+  ['AI_VOICE_ENABLED', 'true'],
+  ['AI_VOICE_NAME', 'Kore'],
+  ['AI_VOICE_ENGINE', 'gemini'],
+  ['THERMAL_PRINT_MODE', 'bluetooth'],
+  ['THERMAL_PAPER_WIDTH', '58mm'],
+  ['THERMAL_BT_DEVICE_ID', ''],
+  ['THERMAL_BT_DEVICE_NAME', ''],
+  ['THERMAL_BT_SERVICE_UUID', ''],
+  ['THERMAL_BT_CHAR_UUID', ''],
+  ['THERMAL_AUTO_PRINT', 'false'],
+  ['THERMAL_FOOTER', 'Terima kasih atas kepercayaan Anda. Simpan struk ini sebagai bukti sah.'],
+];
+
+// Client-side PBKDF2-SHA256 password hashing for custom username accounts
+export async function hashStaffPassword(password: string): Promise<string> {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = Array.from(saltBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100_000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const hashHex = Array.from(new Uint8Array(derived))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `${saltHex}:${hashHex}`;
+}
+
+export async function verifyStaffPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [saltHex, expectedHex] = parts;
+  const saltPairs = saltHex.match(/.{1,2}/g);
+  if (!saltPairs) return false;
+  const saltBytes = new Uint8Array(saltPairs.map((h) => parseInt(h, 16)));
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100_000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const actualHex = Array.from(new Uint8Array(derived))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  if (actualHex.length !== expectedHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actualHex.length; i++) {
+    diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function deriveWorkspaceAesKey(ownerUid: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(`netbill-staff-vault:${ownerUid}`),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: new TextEncoder().encode(`salt:${ownerUid}`),
+      iterations: 10_000,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptStaffPassword(ownerUid: string, plainPassword: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveWorkspaceAesKey(ownerUid);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(plainPassword)
+  );
+  const ivHex = Array.from(iv)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const cipherHex = Array.from(new Uint8Array(encrypted))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `${ivHex}:${cipherHex}`.slice(0, 512);
+}
+
+export async function decryptStaffPassword(ownerUid: string, storedCipher: string): Promise<string> {
+  try {
+    const parts = storedCipher.split(':');
+    if (parts.length !== 2) return '';
+    const [ivHex, cipherHex] = parts;
+    const ivPairs = ivHex.match(/.{1,2}/g);
+    const cipherPairs = cipherHex.match(/.{1,2}/g);
+    if (!ivPairs || !cipherPairs) return '';
+    const iv = new Uint8Array(ivPairs.map((h) => parseInt(h, 16)));
+    const cipherBytes = new Uint8Array(cipherPairs.map((h) => parseInt(h, 16)));
+    const key = await deriveWorkspaceAesKey(ownerUid);
+    const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBytes);
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return '';
+  }
+}
+
+function cleanStr(val: unknown, maxLen: number): string {
+  return String(val ?? '').trim().slice(0, maxLen);
+}
+
+function cleanId(val: unknown, maxLen = 64): string {
+  return String(val ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, maxLen);
+}
+
+function normalizeEmail(raw: string): string {
+  return String(raw || '').trim().toLowerCase().slice(0, 200);
+}
+
+function buildMemberListQuery(ownerUid: string, subcollection: string) {
+  const colRef = collection(db, 'workspaces', ownerUid, subcollection);
+  const currentUid = auth.currentUser?.uid;
+  const currentEmail = auth.currentUser?.email || '';
+  if (currentUid === ownerUid) {
+    return query(colRef, where('ownerUid', '==', ownerUid));
+  }
+  return query(colRef, where('allowedEmails', 'array-contains', currentEmail));
+}
+
+async function getWorkspaceAllowedEmails(ownerUid: string): Promise<string[]> {
+  const path = `workspaces/${ownerUid}`;
+  try {
+    const snap = await getDoc(doc(db, 'workspaces', ownerUid));
+    if (snap.exists()) {
+      const d = snap.data();
+      if (Array.isArray(d.allowedEmails) && d.allowedEmails.length > 0) {
+        return d.allowedEmails.map((e: unknown) => String(e));
+      }
+      if (d.ownerEmail) {
+        return [String(d.ownerEmail)];
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+  const fallback = auth.currentUser?.email || 'user@netbill.local';
+  return [fallback];
+}
+
+function arraysEqual(a: unknown, b: string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  return a.every((v, idx) => String(v) === b[idx]);
+}
+
+async function replicateAllowedEmailsToSubcollections(
+  ownerUid: string,
+  allowedEmails: string[]
+): Promise<void> {
+  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan'] as const;
+  const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran'] as const;
+
+  const ops: Array<{ ref: ReturnType<typeof doc>; withUpdatedAt: boolean }> = [];
+
+  for (const sub of subsWithUpdatedAt) {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
+    );
+    for (const d of snap.docs) {
+      if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
+        ops.push({ ref: d.ref, withUpdatedAt: true });
+      }
+    }
+  }
+
+  for (const sub of subsWithoutUpdatedAt) {
+    const snap = await getDocs(
+      query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
+    );
+    for (const d of snap.docs) {
+      if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
+        ops.push({ ref: d.ref, withUpdatedAt: false });
+      }
+    }
+  }
+
+  for (let i = 0; i < ops.length; i += 400) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + 400);
+    for (const item of slice) {
+      batch.update(
+        item.ref,
+        item.withUpdatedAt
+          ? { allowedEmails, updatedAt: serverTimestamp() }
+          : { allowedEmails }
+      );
+    }
+    await batch.commit();
+  }
+}
+
+export function getDefaultPasswordForStaff(role: UserRole, username?: string): string {
+  const cleanUser = cleanStr(username || '', 64).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+  if (cleanUser === 'admin') return 'achmadyunus979';
+  if (cleanUser === 'kasir') return 'kasir123';
+  if (cleanUser === 'teknisi') return 'teknisi123';
+  if (cleanUser.length >= 3) {
+    const candidate = `${cleanUser}123`;
+    return candidate.length >= 6 ? candidate.slice(0, 32) : `${candidate}net`.slice(0, 32);
+  }
+  if (role === 'Admin') return 'achmadyunus979';
+  if (role === 'Kasir') return 'kasir123';
+  return 'teknisi123';
+}
+
+export function generateRandomStaffPassword(): string {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  let out = '';
+  for (const b of bytes) {
+    out += chars[b % chars.length];
+  }
+  return out;
+}
+
+export async function ensureWorkspaceSeeded(
+  ownerUid: string,
+  ownerEmail: string
+): Promise<{ hasStaff: boolean; seededDefaultStaff: boolean }> {
+  const wsPath = `workspaces/${ownerUid}`;
+  const wsRef = doc(db, 'workspaces', ownerUid);
+  const canonicalEmail = cleanStr(ownerEmail, 200) || 'user@netbill.local';
+  const initialAllowed = [canonicalEmail];
+
+  try {
+    const wsSnap = await getDoc(wsRef);
+    if (!wsSnap.exists()) {
+      await setDoc(wsRef, {
+        ownerUid,
+        ownerEmail: canonicalEmail,
+        allowedEmails: initialAllowed,
+        namaIsp: 'Nusantara Fiber Net',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const batch = writeBatch(db);
+      for (const [k, v] of DEFAULT_SETTINGS_ENTRIES) {
+        const sRef = doc(db, 'workspaces', ownerUid, 'pengaturan', k);
+        batch.set(sRef, {
+          key: k,
+          value: v.slice(0, 350000),
+          ownerUid,
+          allowedEmails: initialAllowed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const now = new Date();
+      const ym = (offset: number): string => {
+        const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      };
+      const dateInMonth = (offset: number, day: number): string => {
+        const d = new Date(now.getFullYear(), now.getMonth() + offset, day);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+          d.getDate()
+        ).padStart(2, '0')}`;
+      };
+
+      const seedCustomers = [
+        ['PLG-001', 'Budi Santoso', 'Jl. Melati No. 12, RT 02/04', '6281211112201', 'Home 20 Mbps', 150000, 5, 'Aktif'],
+        ['PLG-002', 'Siti Aminah', 'Perum Griya Asri Blok B3', '6281211112202', 'Home 30 Mbps', 200000, 10, 'Aktif'],
+        ['PLG-003', 'Hendra Wijaya', 'Jl. Kenanga No. 88', '6281211112203', 'Gamer 50 Mbps', 300000, 10, 'Isolir'],
+        ['PLG-004', 'Rina Kusuma', 'Komplek Permata Hijau C12', '6281211112204', 'Home 20 Mbps', 150000, 15, 'Aktif'],
+        ['PLG-005', 'Agus Pratama', 'Jl. Ahmad Yani Gg. 3 No. 7', '6281211112205', 'Bisnis 100 Mbps', 450000, 5, 'Aktif'],
+        ['PLG-006', 'Dewi Lestari', 'Perum Taman Sari D9', '6281211112206', 'Home 30 Mbps', 200000, 20, 'Isolir'],
+        ['PLG-007', 'Eko Saputra', 'Jl. Diponegoro No. 19', '6281211112207', 'Home 20 Mbps', 150000, 25, 'Aktif'],
+        ['PLG-008', 'Nurul Hidayah', 'Desa Sukamaju RT 05/01', '6281211112208', 'Lite 10 Mbps', 110000, 12, 'Aktif'],
+        ['PLG-009', 'Fajar Nugroho', 'Jl. Kartini No. 34', '6281211112209', 'Gamer 50 Mbps', 300000, 8, 'Aktif'],
+        ['PLG-010', 'Yuniarti Putri', 'Perum Citra Indah E4', '6281211112210', 'Home 30 Mbps', 200000, 18, 'Nonaktif'],
+      ] as const;
+
+      for (const c of seedCustomers) {
+        batch.set(doc(db, 'workspaces', ownerUid, 'pelanggan', c[0]), {
+          idPelanggan: c[0],
+          nama: c[1],
+          alamat: c[2],
+          noWa: c[3],
+          paketInternet: c[4],
+          hargaLangganan: c[5],
+          tanggalJatuhTempo: c[6],
+          statusLayanan: c[7],
+          ownerUid,
+          allowedEmails: initialAllowed,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      let trxSeq = 1;
+      const methods = ['Tunai', 'Transfer Bank', 'QRIS'] as const;
+      const banks = ['', 'BCA', ''];
+      for (let mOffset = -5; mOffset <= 0; mOffset++) {
+        const bulanTagihan = ym(mOffset);
+        const maxIdx = mOffset === 0 ? 5 : 9;
+        for (let i = 0; i < maxIdx; i++) {
+          const cust = seedCustomers[i];
+          if (cust[7] === 'Nonaktif') continue;
+          const mIdx = (i + Math.abs(mOffset)) % 3;
+          const tgl = dateInMonth(mOffset, Math.min(cust[6], 25));
+          const trxId = `TRX-${tgl.replace(/-/g, '')}-${String(trxSeq++).padStart(3, '0')}`;
+          batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
+            idTransaksi: trxId,
+            tanggalBayar: tgl,
+            bulanTagihan,
+            idPelanggan: cust[0],
+            namaPelanggan: cust[1],
+            nominalBayar: cust[5],
+            metodeBayar: methods[mIdx],
+            bankTujuan: banks[mIdx],
+            petugasPenerima: i % 2 === 0 ? 'Admin Utama' : 'Kasir Lapangan',
+            catatan: 'Pembayaran langganan bulanan',
+            ownerUid,
+            allowedEmails: initialAllowed,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      let expSeq = 1;
+      for (let mOffset = -5; mOffset <= 0; mOffset++) {
+        const exp1 = `EXP-${String(expSeq++).padStart(3, '0')}`;
+        batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp1), {
+          idPengeluaran: exp1,
+          tanggal: dateInMonth(mOffset, 5),
+          kategori: 'Bandwidth Upstream',
+          keterangan: 'Sewa Dedicated Metro-E 1 Gbps',
+          nominal: 650000,
+          ownerUid,
+          allowedEmails: initialAllowed,
+          createdAt: serverTimestamp(),
+        });
+        const exp2 = `EXP-${String(expSeq++).padStart(3, '0')}`;
+        batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp2), {
+          idPengeluaran: exp2,
+          tanggal: dateInMonth(mOffset, 14),
+          kategori: 'Maintenance Kabel',
+          keterangan: 'Pembelian dropcore, ODP & konektor FO',
+          nominal: 185000,
+          ownerUid,
+          allowedEmails: initialAllowed,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const seedStaffDefaults: Array<{
+        idUser: string;
+        username: string;
+        password: string;
+        namaLengkap: string;
+        role: UserRole;
+      }> = [
+        {
+          idUser: 'USR-001',
+          username: 'admin',
+          password: getDefaultPasswordForStaff('Admin', 'admin'),
+          namaLengkap: 'Administrator ISP',
+          role: 'Admin',
+        },
+        {
+          idUser: 'USR-002',
+          username: 'kasir',
+          password: getDefaultPasswordForStaff('Kasir', 'kasir'),
+          namaLengkap: 'Kasir Loket',
+          role: 'Kasir',
+        },
+        {
+          idUser: 'USR-003',
+          username: 'teknisi',
+          password: getDefaultPasswordForStaff('Teknisi', 'teknisi'),
+          namaLengkap: 'Teknisi Lapangan',
+          role: 'Teknisi',
+        },
+      ];
+
+      for (const s of seedStaffDefaults) {
+        const [pwHash, pwCipher] = await Promise.all([
+          hashStaffPassword(s.password),
+          encryptStaffPassword(ownerUid, s.password),
+        ]);
+        batch.set(doc(db, 'workspaces', ownerUid, 'staff', s.idUser), {
+          idUser: s.idUser,
+          username: s.username,
+          passwordHash: pwHash,
+          passwordCipher: pwCipher,
+          namaLengkap: s.namaLengkap,
+          role: s.role,
+          status: 'Aktif',
+          ownerUid,
+          allowedEmails: initialAllowed,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      return { hasStaff: true, seededDefaultStaff: true };
+    } else {
+      // Backfill allowedEmails on pre-existing workspaces and any legacy subcollection docs
+      const existingData = wsSnap.data();
+      const wsEmail = cleanStr(existingData.ownerEmail || canonicalEmail, 200) || canonicalEmail;
+      let targetAllowed: string[] = Array.isArray(existingData.allowedEmails)
+        ? existingData.allowedEmails.map((e: unknown) => cleanStr(e, 200)).filter(Boolean)
+        : [];
+
+      let needsWsUpdate = targetAllowed.length === 0;
+      if (!targetAllowed.includes(wsEmail)) {
+        targetAllowed = [wsEmail, ...targetAllowed].slice(0, 10);
+        needsWsUpdate = true;
+      }
+      if (auth.currentUser?.uid === ownerUid && canonicalEmail && !targetAllowed.includes(canonicalEmail)) {
+        targetAllowed = [canonicalEmail, ...targetAllowed].slice(0, 10);
+        needsWsUpdate = true;
+      }
+
+      if (needsWsUpdate) {
+        await updateDoc(wsRef, {
+          ownerEmail: wsEmail,
+          allowedEmails: targetAllowed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await replicateAllowedEmailsToSubcollections(ownerUid, targetAllowed);
+
+      if (auth.currentUser?.uid === ownerUid) {
+        const staffSnap = await getDocs(buildMemberListQuery(ownerUid, 'staff'));
+        const newDefaultAdminPw = getDefaultPasswordForStaff('Admin', 'admin');
+        for (const staffDoc of staffSnap.docs) {
+          const sd = staffDoc.data();
+          if (String(sd.username || '').toLowerCase() !== 'admin') continue;
+          const currentHash = String(sd.passwordHash || '');
+          if (currentHash && (await verifyStaffPassword('admin123', currentHash))) {
+            const [pwHash, pwCipher] = await Promise.all([
+              hashStaffPassword(newDefaultAdminPw),
+              encryptStaffPassword(ownerUid, newDefaultAdminPw),
+            ]);
+            await updateDoc(staffDoc.ref, {
+              passwordHash: pwHash,
+              passwordCipher: pwCipher,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, wsPath);
+  }
+
+  return { hasStaff: await checkWorkspaceHasStaff(ownerUid), seededDefaultStaff: false };
+}
+
+export async function checkWorkspaceHasStaff(workspaceUid: string): Promise<boolean> {
+  const staffPath = `workspaces/${workspaceUid}/staff`;
+  try {
+    const staffSnap = await getDocs(buildMemberListQuery(workspaceUid, 'staff'));
+    return !staffSnap.empty;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, staffPath);
+  }
+}
+
+export async function listAccessibleWorkspaces(
+  userUid: string,
+  userEmail: string
+): Promise<WorkspaceSummary[]> {
+  const path = 'workspaces';
+  try {
+    const queries = [query(collection(db, 'workspaces'), where('ownerUid', '==', userUid))];
+    if (userEmail) {
+      queries.push(
+        query(collection(db, 'workspaces'), where('allowedEmails', 'array-contains', userEmail))
+      );
+    }
+    const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+    const map = new Map<string, WorkspaceSummary>();
+    for (const snap of snaps) {
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        const ownerUid = String(d.ownerUid || docSnap.id);
+        map.set(ownerUid, {
+          ownerUid,
+          ownerEmail: String(d.ownerEmail || ''),
+          namaIsp: String(d.namaIsp || 'NetBill Pro'),
+          allowedEmails: Array.isArray(d.allowedEmails)
+            ? d.allowedEmails.map((e: unknown) => String(e))
+            : [String(d.ownerEmail || '')].filter(Boolean),
+          isOwner: ownerUid === userUid,
+          hasSharePasscode: typeof d.sharePasscodeHash === 'string' && d.sharePasscodeHash.length > 0,
+          sharePasscodeHash: typeof d.sharePasscodeHash === 'string' ? d.sharePasscodeHash : '',
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => Number(b.isOwner) - Number(a.isOwner));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export function subscribeWorkspaceMeta(
+  workspaceUid: string,
+  currentUid: string,
+  cb: (ws: WorkspaceSummary | null) => void
+): Unsubscribe {
+  const path = `workspaces/${workspaceUid}`;
+  return onSnapshot(
+    doc(db, 'workspaces', workspaceUid),
+    (docSnap) => {
+      if (!docSnap.exists()) {
+        cb(null);
+        return;
+      }
+      const d = docSnap.data();
+      const ownerUid = String(d.ownerUid || docSnap.id);
+      cb({
+        ownerUid,
+        ownerEmail: String(d.ownerEmail || ''),
+        namaIsp: String(d.namaIsp || 'NetBill Pro'),
+        allowedEmails: Array.isArray(d.allowedEmails)
+          ? d.allowedEmails.map((e: unknown) => String(e))
+          : [String(d.ownerEmail || '')].filter(Boolean),
+        isOwner: ownerUid === currentUid,
+        hasSharePasscode: typeof d.sharePasscodeHash === 'string' && d.sharePasscodeHash.length > 0,
+        sharePasscodeHash: typeof d.sharePasscodeHash === 'string' ? d.sharePasscodeHash : '',
+      });
+    },
+    (err) => handleFirestoreError(err, OperationType.GET, path)
+  );
+}
+
+export async function updateWorkspaceAllowedEmails(
+  ownerUid: string,
+  ownerEmail: string,
+  rawEmails: string[]
+): Promise<string[]> {
+  const exactCurrentEmail =
+    auth.currentUser?.uid === ownerUid && auth.currentUser?.email
+      ? cleanStr(auth.currentUser.email, 200)
+      : '';
+  const canonicalOwner = exactCurrentEmail || normalizeEmail(ownerEmail);
+  const unique = new Set<string>([canonicalOwner]);
+  for (const raw of rawEmails) {
+    const cleaned = normalizeEmail(raw);
+    if (!cleaned) continue;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
+      throw new Error(`Format email tidak valid: ${raw}`);
+    }
+    if (cleaned !== canonicalOwner.toLowerCase()) {
+      unique.add(cleaned);
+    }
+  }
+  if (unique.size > 10) {
+    throw new Error('Maksimal 10 email dapat disinkronkan dalam satu ruang kerja.');
+  }
+
+  const nextEmails = Array.from(unique);
+  const path = `workspaces/${ownerUid}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid), {
+      ownerEmail: canonicalOwner,
+      allowedEmails: nextEmails,
+      updatedAt: serverTimestamp(),
+    });
+    await replicateAllowedEmailsToSubcollections(ownerUid, nextEmails);
+    return nextEmails;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateWorkspaceSharePasscode(
+  ownerUid: string,
+  rawPasscode: string
+): Promise<boolean> {
+  const trimmed = String(rawPasscode || '').trim();
+  if (trimmed.length > 0 && (trimmed.length < 4 || trimmed.length > 64)) {
+    throw new Error('Sandi masuk berbagi minimal 4 karakter dan maksimal 64 karakter.');
+  }
+  const nextHash = trimmed.length > 0 ? await hashStaffPassword(trimmed) : '';
+  const path = `workspaces/${ownerUid}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid), {
+      sharePasscodeHash: nextHash,
+      updatedAt: serverTimestamp(),
+    });
+    return nextHash.length > 0;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function verifyWorkspaceSharePasscode(
+  sharePasscodeHash: string,
+  inputPasscode: string
+): Promise<boolean> {
+  if (!sharePasscodeHash) return true;
+  return verifyStaffPassword(String(inputPasscode || ''), sharePasscodeHash);
+}
+
+export async function createFirstAdminStaff(
+  ownerUid: string,
+  username: string,
+  password: string,
+  namaLengkap: string,
+  createSampleStaff: boolean
+): Promise<UserAccount> {
+  const cleanUser = cleanStr(username, 64).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+  if (cleanUser.length < 3) throw new Error('Username minimal 3 karakter huruf/angka.');
+  if (password.length < 6) throw new Error('Password minimal 6 karakter.');
+
+  const path = `workspaces/${ownerUid}/staff`;
+  try {
+    const wsRef = doc(db, 'workspaces', ownerUid);
+    const wsSnap = await getDoc(wsRef);
+    const currentEmail = cleanStr(auth.currentUser?.email || '', 200) || 'user@netbill.local';
+    let allowedEmails: string[] = [currentEmail];
+
+    if (!wsSnap.exists()) {
+      if (auth.currentUser?.uid !== ownerUid) {
+        throw new Error('Ruang kerja pemilik belum aktif. Minta pemilik email membuka aplikasi terlebih dahulu.');
+      }
+      await setDoc(wsRef, {
+        ownerUid,
+        ownerEmail: currentEmail,
+        allowedEmails,
+        namaIsp: 'Nusantara Fiber Net',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const wsData = wsSnap.data();
+      const wsAllowed = Array.isArray(wsData.allowedEmails)
+        ? wsData.allowedEmails.map((e: unknown) => cleanStr(e, 200)).filter(Boolean)
+        : [];
+      if (wsAllowed.length === 0) {
+        if (auth.currentUser?.uid === ownerUid) {
+          const wsOwnerEmail = cleanStr(wsData.ownerEmail || currentEmail, 200) || currentEmail;
+          allowedEmails = [wsOwnerEmail];
+          await updateDoc(wsRef, {
+            ownerEmail: wsOwnerEmail,
+            allowedEmails,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          throw new Error('Ruang kerja belum dikonfigurasi untuk sinkronisasi multi-email.');
+        }
+      } else {
+        allowedEmails = wsAllowed;
+      }
+    }
+
+    const existingStaffSnap = await getDocs(buildMemberListQuery(ownerUid, 'staff'));
+    if (!existingStaffSnap.empty) {
+      throw new Error('Akun Admin sudah terdaftar di ruang kerja ini. Silakan muat ulang halaman dan login dengan username Anda.');
+    }
+
+    const batch = writeBatch(db);
+    const adminHash = await hashStaffPassword(password);
+    const adminCipher = await encryptStaffPassword(ownerUid, password);
+    batch.set(doc(db, 'workspaces', ownerUid, 'staff', 'USR-001'), {
+      idUser: 'USR-001',
+      username: cleanUser,
+      passwordHash: adminHash,
+      passwordCipher: adminCipher,
+      namaLengkap: cleanStr(namaLengkap || 'Administrator ISP', 120),
+      role: 'Admin',
+      status: 'Aktif',
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (createSampleStaff) {
+      batch.set(doc(db, 'workspaces', ownerUid, 'staff', 'USR-002'), {
+        idUser: 'USR-002',
+        username: 'kasir',
+        passwordHash: adminHash,
+        passwordCipher: adminCipher,
+        namaLengkap: 'Kasir Loket',
+        role: 'Kasir',
+        status: 'Aktif',
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'workspaces', ownerUid, 'staff', 'USR-003'), {
+        idUser: 'USR-003',
+        username: 'teknisi',
+        passwordHash: adminHash,
+        passwordCipher: adminCipher,
+        namaLengkap: 'Teknisi Lapangan',
+        role: 'Teknisi',
+        status: 'Aktif',
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    return {
+      ID_User: 'USR-001',
+      Username: cleanUser,
+      Nama_Lengkap: cleanStr(namaLengkap || 'Administrator ISP', 120),
+      Role: 'Admin',
+      Status: 'Aktif',
+      Password_Cipher: adminCipher,
+    };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Ruang kerja') || err.message.includes('Akun Admin sudah terdaftar'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function loginWithCustomUsername(
+  ownerUid: string,
+  username: string,
+  password: string
+): Promise<UserAccount> {
+  const cleanUser = cleanStr(username, 64).toLowerCase();
+  const path = `workspaces/${ownerUid}/staff`;
+  try {
+    const snap = await getDocs(buildMemberListQuery(ownerUid, 'staff'));
+    const matchedDoc = snap.docs.find((docSnap) => String(docSnap.data().username) === cleanUser);
+    if (!matchedDoc) {
+      throw new Error('Username atau password salah.');
+    }
+    const d = matchedDoc.data();
+    const ok = await verifyStaffPassword(password, String(d.passwordHash || ''));
+    if (!ok) {
+      throw new Error('Username atau password salah.');
+    }
+    if (d.status !== 'Aktif') {
+      throw new Error('Akun ini sedang dinonaktifkan oleh Admin.');
+    }
+
+    let matchedCipher = typeof d.passwordCipher === 'string' ? d.passwordCipher : '';
+
+    // Losslessly backfill passwordCipher for legacy staff accounts whose password matches login or defaults
+    try {
+      const backfillBatch = writeBatch(db);
+      let backfillCount = 0;
+
+      if (!matchedCipher) {
+        matchedCipher = await encryptStaffPassword(ownerUid, password);
+        backfillBatch.update(matchedDoc.ref, {
+          passwordCipher: matchedCipher,
+          updatedAt: serverTimestamp(),
+        });
+        backfillCount++;
+      }
+
+      for (const otherSnap of snap.docs) {
+        if (otherSnap.id === matchedDoc.id) continue;
+        const od = otherSnap.data();
+        if (typeof od.passwordCipher === 'string' && od.passwordCipher.length > 0) continue;
+        const oHash = String(od.passwordHash || '');
+        const oUser = String(od.username || '').toLowerCase();
+        const candidates = Array.from(
+          new Set([
+            password,
+            'achmadyunus979',
+            'admin123',
+            'kasir123',
+            'teknisi123',
+            '123456',
+            `${oUser}123`,
+          ])
+        );
+        for (const cand of candidates) {
+          if (cand.length < 6) continue;
+          if (await verifyStaffPassword(cand, oHash)) {
+            const cipher = await encryptStaffPassword(ownerUid, cand);
+            backfillBatch.update(otherSnap.ref, {
+              passwordCipher: cipher,
+              updatedAt: serverTimestamp(),
+            });
+            backfillCount++;
+            break;
+          }
+        }
+      }
+
+      if (backfillCount > 0) {
+        await backfillBatch.commit();
+      }
+    } catch {
+      // Never block login if optional cipher backfill cannot run
+    }
+
+    return {
+      ID_User: String(d.idUser),
+      Username: String(d.username),
+      Nama_Lengkap: String(d.namaLengkap),
+      Role: d.role as UserRole,
+      Status: d.status as UserStatus,
+      Password_Cipher: matchedCipher,
+    };
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('salah') || err.message.includes('dinonaktifkan'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------- REALTIME SNAPSHOT SUBSCRIPTIONS ----------
+export function subscribePelanggan(
+  ownerUid: string,
+  cb: (list: Pelanggan[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/pelanggan`;
+  const q = buildMemberListQuery(ownerUid, 'pelanggan');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: Pelanggan[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pelanggan: String(d.idPelanggan),
+          Nama: String(d.nama),
+          Alamat: String(d.alamat || ''),
+          No_WA: String(d.noWa || ''),
+          Paket_Internet: String(d.paketInternet),
+          Harga_Langganan: Number(d.hargaLangganan) || 0,
+          Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
+          Status_Layanan: d.statusLayanan as ServiceStatus,
+          Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
+          Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
+        };
+      });
+      list.sort((a, b) => a.ID_Pelanggan.localeCompare(b.ID_Pelanggan));
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribePembayaran(
+  ownerUid: string,
+  cb: (list: Pembayaran[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/pembayaran`;
+  const q = buildMemberListQuery(ownerUid, 'pembayaran');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: Pembayaran[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Transaksi: String(d.idTransaksi),
+          Tanggal_Bayar: String(d.tanggalBayar),
+          Bulan_Tagihan: String(d.bulanTagihan),
+          ID_Pelanggan: String(d.idPelanggan),
+          Nama_Pelanggan: String(d.namaPelanggan),
+          Nominal_Bayar: Number(d.nominalBayar) || 0,
+          Metode_Bayar: d.metodeBayar as Pembayaran['Metode_Bayar'],
+          Bank_Tujuan: String(d.bankTujuan || ''),
+          Petugas_Penerima: String(d.petugasPenerima),
+          Catatan: String(d.catatan || ''),
+        };
+      });
+      list.sort((a, b) =>
+        b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar) || b.ID_Transaksi.localeCompare(a.ID_Transaksi)
+      );
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribePengeluaran(
+  ownerUid: string,
+  cb: (list: Pengeluaran[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/pengeluaran`;
+  const q = buildMemberListQuery(ownerUid, 'pengeluaran');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: Pengeluaran[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pengeluaran: String(d.idPengeluaran),
+          Tanggal: String(d.tanggal),
+          Kategori: String(d.kategori),
+          Keterangan: String(d.keterangan),
+          Nominal: Number(d.nominal) || 0,
+        };
+      });
+      list.sort((a, b) =>
+        b.Tanggal.localeCompare(a.Tanggal) || b.ID_Pengeluaran.localeCompare(a.ID_Pengeluaran)
+      );
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribePengaturan(
+  ownerUid: string,
+  cb: (map: SettingsMap) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/pengaturan`;
+  const q = buildMemberListQuery(ownerUid, 'pengaturan');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, string> = {};
+      for (const [k, v] of DEFAULT_SETTINGS_ENTRIES) map[k] = v;
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        map[String(d.key)] = String(d.value ?? '');
+      }
+      cb(map as SettingsMap);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribeStaffUsers(
+  ownerUid: string,
+  cb: (list: UserAccount[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/staff`;
+  const q = buildMemberListQuery(ownerUid, 'staff');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserAccount[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_User: String(d.idUser),
+          Username: String(d.username),
+          Nama_Lengkap: String(d.namaLengkap),
+          Role: d.role as UserRole,
+          Status: d.status as UserStatus,
+          Password_Cipher: typeof d.passwordCipher === 'string' ? d.passwordCipher : '',
+        };
+      });
+      list.sort((a, b) => a.ID_User.localeCompare(b.ID_User));
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+// ---------- COMPUTE DASHBOARD FROM REALTIME DATA ----------
+export function computeDashboardSummary(
+  bulan: string,
+  pelangganList: Pelanggan[],
+  pembayaranList: Pembayaran[],
+  pengeluaranList: Pengeluaran[]
+): DashboardSummary {
+  const paidThisMonth = pembayaranList.filter((p) => p.Bulan_Tagihan === bulan);
+  const paidIds = new Set(paidThisMonth.map((p) => p.ID_Pelanggan));
+
+  let aktif = 0;
+  let isolir = 0;
+  let nonaktif = 0;
+  let totalTunggakan = 0;
+  const menunggak: Pelanggan[] = [];
+
+  for (const c of pelangganList) {
+    if (c.Status_Layanan === 'Aktif') aktif++;
+    else if (c.Status_Layanan === 'Isolir') isolir++;
+    else nonaktif++;
+
+    if (c.Status_Layanan !== 'Nonaktif' && !paidIds.has(c.ID_Pelanggan)) {
+      totalTunggakan += Number(c.Harga_Langganan) || 0;
+      menunggak.push(c);
+    }
+  }
+  menunggak.sort((a, b) => a.Tanggal_Jatuh_Tempo - b.Tanggal_Jatuh_Tempo);
+
+  const pemasukanPeriode = paidThisMonth.reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
+  const totalPengeluaranPeriode = pengeluaranList
+    .filter((e) => e.Tanggal.slice(0, 7) === bulan)
+    .reduce((acc, e) => acc + Number(e.Nominal || 0), 0);
+
+  const [y, m] = bulan.split('-').map(Number);
+  const chart6Bulan: DashboardSummary['chart6Bulan'] = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(y, m - 1 - i, 1);
+    const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = new Intl.DateTimeFormat('id-ID', { month: 'short', year: '2-digit' }).format(d);
+    const rev = pembayaranList
+      .filter((p) => p.Bulan_Tagihan === ymKey)
+      .reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
+    const exp = pengeluaranList
+      .filter((e) => e.Tanggal.slice(0, 7) === ymKey)
+      .reduce((acc, e) => acc + Number(e.Nominal || 0), 0);
+    chart6Bulan.push({ bulan: ymKey, label, pemasukan: rev, pengeluaran: exp });
+  }
+
+  return {
+    bulan,
+    totalPelanggan: pelangganList.length,
+    pelangganAktif: aktif,
+    pelangganIsolir: isolir,
+    pelangganNonaktif: nonaktif,
+    pemasukanPeriode,
+    jumlahTransaksiPeriode: paidThisMonth.length,
+    totalPengeluaranPeriode,
+    totalTunggakan,
+    jumlahMenunggak: menunggak.length,
+    labaBersih: pemasukanPeriode - totalPengeluaranPeriode,
+    pelangganMenunggak: menunggak,
+    chart6Bulan,
+  };
+}
+
+// ---------- CRUD MUTATIONS ----------
+function cleanJanjiDate(val: unknown): string {
+  const s = cleanStr(val, 10);
+  if (!s) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw new Error('Format tanggal janji bayar harus YYYY-MM-DD.');
+  }
+  return s;
+}
+
+export async function savePelangganDoc(
+  ownerUid: string,
+  existingList: Pelanggan[],
+  payload: Partial<Pelanggan> & { ID_Pelanggan?: string },
+  isEdit: boolean
+): Promise<void> {
+  let id = cleanId(payload.ID_Pelanggan || '', 64).toUpperCase();
+  if (!id) {
+    let maxNum = 0;
+    for (const c of existingList) {
+      const m = c.ID_Pelanggan.match(/(\d+)$/);
+      if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+    }
+    id = `PLG-${String(maxNum + 1).padStart(3, '0')}`;
+  }
+  const ref = doc(db, 'workspaces', ownerUid, 'pelanggan', id);
+  const path = `workspaces/${ownerUid}/pelanggan/${id}`;
+
+  try {
+    if (isEdit) {
+      const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (payload.Nama !== undefined) updates.nama = cleanStr(payload.Nama, 120);
+      if (payload.Alamat !== undefined) updates.alamat = cleanStr(payload.Alamat, 300);
+      if (payload.No_WA !== undefined) updates.noWa = normalizeWaNumber(payload.No_WA).slice(0, 24);
+      if (payload.Paket_Internet !== undefined) updates.paketInternet = cleanStr(payload.Paket_Internet, 100);
+      if (payload.Harga_Langganan !== undefined) updates.hargaLangganan = Math.max(0, Number(payload.Harga_Langganan) || 0);
+      if (payload.Tanggal_Jatuh_Tempo !== undefined) {
+        updates.tanggalJatuhTempo = Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10)));
+      }
+      if (payload.Status_Layanan !== undefined) updates.statusLayanan = payload.Status_Layanan;
+      if (payload.Janji_Bayar !== undefined) updates.janjiBayar = cleanJanjiDate(payload.Janji_Bayar);
+      if (payload.Catatan_Janji_Bayar !== undefined) {
+        updates.catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar, 200);
+      }
+      await updateDoc(ref, updates);
+    } else {
+      const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+      const janjiBayar = payload.Janji_Bayar ? cleanJanjiDate(payload.Janji_Bayar) : '';
+      const catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar || '', 200);
+      await setDoc(ref, {
+        idPelanggan: id,
+        nama: cleanStr(payload.Nama, 120),
+        alamat: cleanStr(payload.Alamat, 300),
+        noWa: normalizeWaNumber(String(payload.No_WA || '')).slice(0, 24),
+        paketInternet: cleanStr(payload.Paket_Internet || 'Home 20 Mbps', 100),
+        hargaLangganan: Math.max(0, Number(payload.Harga_Langganan) || 0),
+        tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10))),
+        statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
+          ? payload.Status_Layanan
+          : 'Aktif',
+        janjiBayar,
+        catatanJanjiBayar,
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Format tanggal janji bayar')) {
+      throw err;
+    }
+    handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function updatePelangganJanjiBayar(
+  ownerUid: string,
+  pelangganId: string,
+  janjiBayar: string,
+  catatanJanjiBayar: string
+): Promise<void> {
+  const cleanDate = cleanJanjiDate(janjiBayar);
+  const cleanNote = cleanDate ? cleanStr(catatanJanjiBayar, 200) : '';
+  const path = `workspaces/${ownerUid}/pelanggan/${pelangganId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'pelanggan', pelangganId), {
+      janjiBayar: cleanDate,
+      catatanJanjiBayar: cleanNote,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePelangganDoc(ownerUid: string, id: string): Promise<void> {
+  const path = `workspaces/${ownerUid}/pelanggan/${id}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'pelanggan', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function syncPublicInvoiceSnapshot(
+  ownerUid: string,
+  pelanggan: Pelanggan,
+  bulan: string,
+  pembayaran: Pembayaran | null,
+  settings: Partial<SettingsMap>
+): Promise<void> {
+  const invoiceId = cleanId(`${ownerUid}_${pelanggan.ID_Pelanggan}_${bulan}`, 128);
+  const path = `publicInvoices/${invoiceId}`;
+  try {
+    await setDoc(doc(db, 'publicInvoices', invoiceId), {
+      invoiceId,
+      ownerUid,
+      idPelanggan: cleanId(pelanggan.ID_Pelanggan, 64),
+      namaPelanggan: cleanStr(pelanggan.Nama, 120),
+      paketInternet: cleanStr(pelanggan.Paket_Internet, 100),
+      tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(pelanggan.Tanggal_Jatuh_Tempo || 10))),
+      statusLayanan: pelanggan.Status_Layanan,
+      bulan,
+      nominal: Math.max(0, Number(pembayaran ? pembayaran.Nominal_Bayar : pelanggan.Harga_Langganan) || 0),
+      statusBayar: pembayaran ? 'LUNAS' : 'BELUM BAYAR',
+      idTransaksi: cleanStr(pembayaran?.ID_Transaksi || '', 64),
+      tanggalBayar: cleanStr(pembayaran?.Tanggal_Bayar || '', 16),
+      metodeBayar: cleanStr(pembayaran?.Metode_Bayar || '', 32),
+      ispNama: cleanStr(settings.NAMA_ISP || 'NetBill Pro ISP', 120),
+      ispAlamat: cleanStr(settings.ALAMAT_ISP || '', 300),
+      ispKontak: cleanStr(settings.KONTAK_ISP || '', 32),
+      infoRekening: cleanStr(settings.INFO_REKENING || '', 500),
+      daftarBank: cleanStr(settings.DAFTAR_BANK || '[]', 8000),
+      qrisImage: String(settings.QRIS_IMAGE || '').slice(0, 350000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createMultiMonthPembayaranDoc(
+  ownerUid: string,
+  pelanggan: Pelanggan,
+  allPayments: Pembayaran[],
+  settings: Partial<SettingsMap>,
+  petugasName: string,
+  input: {
+    Months: string[];
+    Tanggal_Bayar: string;
+    Nominal_Per_Bulan: number;
+    Metode_Bayar: Pembayaran['Metode_Bayar'];
+    Bank_Tujuan: string;
+    Catatan: string;
+  }
+): Promise<{
+  transactions: Pembayaran[];
+  statusAutoRecovered: boolean;
+  janjiCleared: boolean;
+  totalNominal: number;
+}> {
+  const uniqueMonths = Array.from(new Set(input.Months.map((m) => m.trim().slice(0, 7))));
+  if (uniqueMonths.length < 1 || uniqueMonths.length > 12) {
+    throw new Error('Jumlah bulan pembayaran harus antara 1 sampai 12 bulan.');
+  }
+  for (const m of uniqueMonths) {
+    if (!/^\d{4}-\d{2}$/.test(m)) {
+      throw new Error(`Format bulan tagihan tidak valid: ${m}`);
+    }
+  }
+
+  const paidConflicts = uniqueMonths
+    .map((m) => ({
+      bulan: m,
+      dup: allPayments.find((p) => p.ID_Pelanggan === pelanggan.ID_Pelanggan && p.Bulan_Tagihan === m),
+    }))
+    .filter((item): item is { bulan: string; dup: Pembayaran } => Boolean(item.dup));
+
+  if (paidConflicts.length > 0) {
+    const conflictLabels = paidConflicts.map((c) => `${c.bulan} (${c.dup.ID_Transaksi})`).join(', ');
+    throw new Error(
+      `Pembayaran ganda dicegah! ${pelanggan.Nama} sudah lunas untuk periode: ${conflictLabels}.`
+    );
+  }
+
+  const cleanDate = input.Tanggal_Bayar.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Format tanggal bayar tidak valid.');
+  }
+
+  const compactDate = cleanDate.replace(/-/g, '');
+  const dayPrefix = `TRX-${compactDate}-`;
+  let maxSeq = 0;
+  for (const p of allPayments) {
+    if (p.ID_Transaksi.startsWith(dayPrefix)) {
+      const m = p.ID_Transaksi.match(/(\d+)$/);
+      if (m) maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
+    }
+  }
+
+  const bankTujuan = input.Metode_Bayar === 'Transfer Bank' ? cleanStr(input.Bank_Tujuan, 120) : '';
+  const nominalPerBulan = Math.max(0, Number(input.Nominal_Per_Bulan) || 0);
+  const baseCatatan = cleanStr(input.Catatan, 260);
+  const petugasClean = cleanStr(petugasName, 120) || 'Petugas';
+
+  const isIsolir = pelanggan.Status_Layanan === 'Isolir';
+  const hasJanji = Boolean(pelanggan.Janji_Bayar || pelanggan.Catatan_Janji_Bayar);
+  const transactions: Pembayaran[] = [];
+  const path = `workspaces/${ownerUid}/pembayaran`;
+
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const batch = writeBatch(db);
+
+    uniqueMonths.forEach((bulanTagihan, idx) => {
+      const trxId = `${dayPrefix}${String(maxSeq + idx + 1).padStart(3, '0')}`;
+      const catatan =
+        uniqueMonths.length > 1
+          ? cleanStr(
+              `${baseCatatan || 'Pembayaran multi-bulan'} (${idx + 1}/${uniqueMonths.length} bln)`,
+              300
+            )
+          : baseCatatan;
+
+      batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
+        idTransaksi: trxId,
+        tanggalBayar: cleanDate,
+        bulanTagihan,
+        idPelanggan: pelanggan.ID_Pelanggan,
+        namaPelanggan: cleanStr(pelanggan.Nama, 120),
+        nominalBayar: nominalPerBulan,
+        metodeBayar: input.Metode_Bayar,
+        bankTujuan,
+        petugasPenerima: petugasClean,
+        catatan,
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+      });
+
+      transactions.push({
+        ID_Transaksi: trxId,
+        Tanggal_Bayar: cleanDate,
+        Bulan_Tagihan: bulanTagihan,
+        ID_Pelanggan: pelanggan.ID_Pelanggan,
+        Nama_Pelanggan: pelanggan.Nama,
+        Nominal_Bayar: nominalPerBulan,
+        Metode_Bayar: input.Metode_Bayar,
+        Bank_Tujuan: bankTujuan,
+        Petugas_Penerima: petugasClean,
+        Catatan: catatan,
+      });
+    });
+
+    if (isIsolir || hasJanji) {
+      const custUpdates: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (isIsolir) custUpdates.statusLayanan = 'Aktif';
+      if (hasJanji) {
+        custUpdates.janjiBayar = '';
+        custUpdates.catatanJanjiBayar = '';
+      }
+      batch.update(doc(db, 'workspaces', ownerUid, 'pelanggan', pelanggan.ID_Pelanggan), custUpdates);
+    }
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+
+  const updatedCustomer: Pelanggan = {
+    ...pelanggan,
+    Status_Layanan: isIsolir ? 'Aktif' : pelanggan.Status_Layanan,
+    Janji_Bayar: hasJanji ? '' : pelanggan.Janji_Bayar,
+    Catatan_Janji_Bayar: hasJanji ? '' : pelanggan.Catatan_Janji_Bayar,
+  };
+
+  await Promise.all(
+    transactions.map((trx) =>
+      syncPublicInvoiceSnapshot(ownerUid, updatedCustomer, trx.Bulan_Tagihan, trx, settings).catch(
+        () => {}
+      )
+    )
+  );
+
+  return {
+    transactions,
+    statusAutoRecovered: isIsolir,
+    janjiCleared: hasJanji,
+    totalNominal: nominalPerBulan * transactions.length,
+  };
+}
+
+export async function createPembayaranDoc(
+  ownerUid: string,
+  pelanggan: Pelanggan,
+  allPayments: Pembayaran[],
+  settings: Partial<SettingsMap>,
+  petugasName: string,
+  input: {
+    Bulan_Tagihan: string;
+    Tanggal_Bayar: string;
+    Nominal_Bayar: number;
+    Metode_Bayar: Pembayaran['Metode_Bayar'];
+    Bank_Tujuan: string;
+    Catatan: string;
+  }
+): Promise<{ transaksi: Pembayaran; statusAutoRecovered: boolean }> {
+  const res = await createMultiMonthPembayaranDoc(
+    ownerUid,
+    pelanggan,
+    allPayments,
+    settings,
+    petugasName,
+    {
+      Months: [input.Bulan_Tagihan],
+      Tanggal_Bayar: input.Tanggal_Bayar,
+      Nominal_Per_Bulan: input.Nominal_Bayar,
+      Metode_Bayar: input.Metode_Bayar,
+      Bank_Tujuan: input.Bank_Tujuan,
+      Catatan: input.Catatan,
+    }
+  );
+  return {
+    transaksi: res.transactions[0],
+    statusAutoRecovered: res.statusAutoRecovered,
+  };
+}
+
+export async function deletePembayaranDoc(ownerUid: string, trxId: string): Promise<void> {
+  const path = `workspaces/${ownerUid}/pembayaran/${trxId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function createPengeluaranDoc(
+  ownerUid: string,
+  allExpenses: Pengeluaran[],
+  input: Omit<Pengeluaran, 'ID_Pengeluaran'>
+): Promise<void> {
+  let maxNum = 0;
+  for (const e of allExpenses) {
+    const m = e.ID_Pengeluaran.match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  const newId = `EXP-${String(maxNum + 1).padStart(3, '0')}`;
+  const path = `workspaces/${ownerUid}/pengeluaran/${newId}`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    await setDoc(doc(db, 'workspaces', ownerUid, 'pengeluaran', newId), {
+      idPengeluaran: newId,
+      tanggal: input.Tanggal.slice(0, 10),
+      kategori: cleanStr(input.Kategori, 100),
+      keterangan: cleanStr(input.Keterangan, 300),
+      nominal: Math.max(0, Number(input.Nominal) || 0),
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePengeluaranDoc(ownerUid: string, id: string): Promise<void> {
+  const path = `workspaces/${ownerUid}/pengeluaran/${id}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'pengeluaran', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function updatePengaturanDocs(
+  ownerUid: string,
+  updates: Record<string, string>
+): Promise<void> {
+  const path = `workspaces/${ownerUid}/pengaturan`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const batch = writeBatch(db);
+    for (const [rawKey, rawVal] of Object.entries(updates)) {
+      const key = rawKey.toUpperCase().replace(/[^A-Z0-9_]/g, '').slice(0, 64);
+      if (!key) continue;
+      batch.set(doc(db, 'workspaces', ownerUid, 'pengaturan', key), {
+        key,
+        value: String(rawVal ?? '').slice(0, 350000),
+        ownerUid,
+        allowedEmails,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (updates.NAMA_ISP && auth.currentUser?.uid === ownerUid) {
+      batch.update(doc(db, 'workspaces', ownerUid), {
+        namaIsp: cleanStr(updates.NAMA_ISP, 120) || 'NetBill Pro',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function createStaffUserDoc(
+  ownerUid: string,
+  existingStaff: UserAccount[],
+  input: { Username: string; Password: string; Nama_Lengkap: string; Role: UserRole }
+): Promise<void> {
+  const cleanUser = cleanStr(input.Username, 64).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+  if (cleanUser.length < 3 || input.Password.length < 6) {
+    throw new Error('Username minimal 3 karakter dan Password minimal 6 karakter.');
+  }
+  if (existingStaff.some((u) => u.Username.toLowerCase() === cleanUser)) {
+    throw new Error('Username sudah digunakan.');
+  }
+  let maxNum = 0;
+  for (const u of existingStaff) {
+    const m = u.ID_User.match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  const newId = `USR-${String(maxNum + 1).padStart(3, '0')}`;
+  const pwHash = await hashStaffPassword(input.Password);
+  const pwCipher = await encryptStaffPassword(ownerUid, input.Password);
+  const path = `workspaces/${ownerUid}/staff/${newId}`;
+
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    await setDoc(doc(db, 'workspaces', ownerUid, 'staff', newId), {
+      idUser: newId,
+      username: cleanUser,
+      passwordHash: pwHash,
+      passwordCipher: pwCipher,
+      namaLengkap: cleanStr(input.Nama_Lengkap || cleanUser, 120),
+      role: input.Role,
+      status: 'Aktif',
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateStaffPasswordDoc(
+  ownerUid: string,
+  user: UserAccount,
+  newPassword: string
+): Promise<void> {
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    throw new Error('Kata sandi baru minimal 6 karakter dan maksimal 128 karakter.');
+  }
+  const pwHash = await hashStaffPassword(newPassword);
+  const pwCipher = await encryptStaffPassword(ownerUid, newPassword);
+  const path = `workspaces/${ownerUid}/staff/${user.ID_User}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'staff', user.ID_User), {
+      passwordHash: pwHash,
+      passwordCipher: pwCipher,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function provisionMissingStaffPasswordsDoc(
+  ownerUid: string,
+  missingUsers: UserAccount[]
+): Promise<Array<{ idUser: string; username: string; password: string }>> {
+  if (missingUsers.length === 0) return [];
+  const path = `workspaces/${ownerUid}/staff`;
+  const assigned: Array<{ idUser: string; username: string; password: string }> = [];
+  try {
+    const batch = writeBatch(db);
+    for (const u of missingUsers) {
+      const pw = getDefaultPasswordForStaff(u.Role, u.Username);
+      const [pwHash, pwCipher] = await Promise.all([
+        hashStaffPassword(pw),
+        encryptStaffPassword(ownerUid, pw),
+      ]);
+      batch.update(doc(db, 'workspaces', ownerUid, 'staff', u.ID_User), {
+        passwordHash: pwHash,
+        passwordCipher: pwCipher,
+        updatedAt: serverTimestamp(),
+      });
+      assigned.push({ idUser: u.ID_User, username: u.Username, password: pw });
+    }
+    await batch.commit();
+    return assigned;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleStaffStatusDoc(
+  ownerUid: string,
+  user: UserAccount
+): Promise<void> {
+  const nextStatus: UserStatus = user.Status === 'Aktif' ? 'Nonaktif' : 'Aktif';
+  const path = `workspaces/${ownerUid}/staff/${user.ID_User}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'staff', user.ID_User), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStaffDoc(ownerUid: string, idUser: string): Promise<void> {
+  const path = `workspaces/${ownerUid}/staff/${idUser}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'staff', idUser));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function getPublicInvoiceFromFirestore(
+  workspaceUid: string,
+  pelangganId: string,
+  bulan: string
+): Promise<PublicInvoiceData | null> {
+  const invoiceId = cleanId(`${workspaceUid}_${pelangganId}_${bulan}`, 128);
+  const path = `publicInvoices/${invoiceId}`;
+  try {
+    const snap = await getDoc(doc(db, 'publicInvoices', invoiceId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      pelanggan: {
+        ID_Pelanggan: String(d.idPelanggan),
+        Nama: String(d.namaPelanggan),
+        Alamat: '',
+        No_WA: '',
+        Paket_Internet: String(d.paketInternet),
+        Harga_Langganan: Number(d.nominal) || 0,
+        Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
+        Status_Layanan: d.statusLayanan as ServiceStatus,
+      },
+      bulan: String(d.bulan),
+      status: d.statusBayar === 'LUNAS' ? 'LUNAS' : 'BELUM BAYAR',
+      pembayaran:
+        d.statusBayar === 'LUNAS'
+          ? {
+              ID_Transaksi: String(d.idTransaksi),
+              Tanggal_Bayar: String(d.tanggalBayar),
+              Bulan_Tagihan: String(d.bulan),
+              ID_Pelanggan: String(d.idPelanggan),
+              Nama_Pelanggan: String(d.namaPelanggan),
+              Nominal_Bayar: Number(d.nominal) || 0,
+              Metode_Bayar: d.metodeBayar as Pembayaran['Metode_Bayar'],
+              Petugas_Penerima: '',
+              Catatan: '',
+            }
+          : null,
+      isp: {
+        nama: String(d.ispNama || 'NetBill Pro'),
+        alamat: String(d.ispAlamat || ''),
+        kontak: String(d.ispKontak || ''),
+        infoRekening: String(d.infoRekening || ''),
+        daftarBank: parseBankList(String(d.daftarBank || '[]')),
+        qrisImage: String(d.qrisImage || ''),
+        linkInvoiceBase: '',
+      },
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function importAllSheetsToFirestore(
+  ownerUid: string,
+  payload: Partial<FiveSheetPayload>
+): Promise<{ users: number; pelanggan: number; pembayaran: number; pengeluaran: number; pengaturan: number }> {
+  const stats = { users: 0, pelanggan: 0, pembayaran: 0, pengeluaran: 0, pengaturan: 0 };
+
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const [existingCustSnap, existingPaySnap, existingExpSnap, existingStaffSnap] = await Promise.all([
+      getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
+      getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'staff')),
+    ]);
+
+    const existingCustIds = new Set(existingCustSnap.docs.map((d) => d.id));
+    const existingPayIds = new Set(existingPaySnap.docs.map((d) => d.id));
+    const existingExpIds = new Set(existingExpSnap.docs.map((d) => d.id));
+    const existingStaffIds = new Set(existingStaffSnap.docs.map((d) => d.id));
+
+    const batch = writeBatch(db);
+
+    if (Array.isArray(payload.Pelanggan)) {
+      for (const row of payload.Pelanggan) {
+        const id = cleanId(row.ID_Pelanggan || '', 64).toUpperCase();
+        const nama = cleanStr(row.Nama || '', 120);
+        if (!id || id.length < 3 || !nama) continue;
+        const ref = doc(db, 'workspaces', ownerUid, 'pelanggan', id);
+        const rawJanji = cleanStr(row.Janji_Bayar || '', 10);
+        const janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
+        const catatanJanjiBayar = janjiBayar ? cleanStr(row.Catatan_Janji_Bayar || '', 200) : '';
+        const fields = {
+          nama,
+          alamat: cleanStr(row.Alamat || '', 300),
+          noWa: normalizeWaNumber(String(row.No_WA || '')).slice(0, 24),
+          paketInternet: cleanStr(row.Paket_Internet || 'Home 20 Mbps', 100),
+          hargaLangganan: Math.max(0, Number(row.Harga_Langganan) || 0),
+          tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(row.Tanggal_Jatuh_Tempo) || 10))),
+          statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(row.Status_Layanan))
+            ? String(row.Status_Layanan)
+            : 'Aktif',
+          ...(janjiBayar ? { janjiBayar, catatanJanjiBayar } : {}),
+          updatedAt: serverTimestamp(),
+        };
+        if (existingCustIds.has(id)) {
+          batch.update(ref, fields);
+        } else {
+          batch.set(ref, {
+            idPelanggan: id,
+            ...fields,
+            ownerUid,
+            allowedEmails,
+            createdAt: serverTimestamp(),
+          });
+        }
+        stats.pelanggan++;
+      }
+    }
+
+    if (Array.isArray(payload.Pembayaran)) {
+      for (const row of payload.Pembayaran) {
+        const trxId = cleanId(row.ID_Transaksi || '', 64);
+        const custId = cleanId(row.ID_Pelanggan || '', 64);
+        const bulan = String(row.Bulan_Tagihan || '').trim();
+        if (!trxId || trxId.length < 5 || !custId || custId.length < 3 || !/^\d{4}-\d{2}$/.test(bulan)) {
+          continue;
+        }
+        if (existingPayIds.has(trxId)) continue;
+        batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
+          idTransaksi: trxId,
+          tanggalBayar: String(row.Tanggal_Bayar || new Date().toISOString().slice(0, 10)).slice(0, 10),
+          bulanTagihan: bulan,
+          idPelanggan: custId,
+          namaPelanggan: cleanStr(row.Nama_Pelanggan || custId, 120),
+          nominalBayar: Math.max(0, Number(row.Nominal_Bayar) || 0),
+          metodeBayar: ['Tunai', 'Transfer Bank', 'QRIS'].includes(String(row.Metode_Bayar))
+            ? String(row.Metode_Bayar)
+            : 'Tunai',
+          bankTujuan: cleanStr(row.Bank_Tujuan || '', 120),
+          petugasPenerima: cleanStr(row.Petugas_Penerima || 'Import', 120),
+          catatan: cleanStr(row.Catatan || '', 300),
+          ownerUid,
+          allowedEmails,
+          createdAt: serverTimestamp(),
+        });
+        stats.pembayaran++;
+      }
+    }
+
+    if (Array.isArray(payload.Pengeluaran)) {
+      for (const row of payload.Pengeluaran) {
+        const id = cleanId(row.ID_Pengeluaran || '', 64);
+        if (!id || id.length < 3) continue;
+        const ref = doc(db, 'workspaces', ownerUid, 'pengeluaran', id);
+        const fields = {
+          tanggal: String(row.Tanggal || new Date().toISOString().slice(0, 10)).slice(0, 10),
+          kategori: cleanStr(row.Kategori || 'Operasional', 100),
+          keterangan: cleanStr(row.Keterangan || '-', 300),
+          nominal: Math.max(0, Number(row.Nominal) || 0),
+        };
+        if (existingExpIds.has(id)) {
+          batch.update(ref, fields);
+        } else {
+          batch.set(ref, {
+            idPengeluaran: id,
+            ...fields,
+            ownerUid,
+            allowedEmails,
+            createdAt: serverTimestamp(),
+          });
+        }
+        stats.pengeluaran++;
+      }
+    }
+
+    if (Array.isArray(payload.Pengaturan)) {
+      for (const row of payload.Pengaturan) {
+        const key = String(row.Key || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_]/g, '')
+          .slice(0, 64);
+        if (!key) continue;
+        batch.set(doc(db, 'workspaces', ownerUid, 'pengaturan', key), {
+          key,
+          value: String(row.Value ?? '').slice(0, 350000),
+          ownerUid,
+          allowedEmails,
+          updatedAt: serverTimestamp(),
+        });
+        stats.pengaturan++;
+      }
+    }
+
+    if (Array.isArray(payload.Users)) {
+      for (const row of payload.Users) {
+        const id = cleanId(row.ID_User || '', 64);
+        const username = cleanStr(row.Username || '', 64).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+        const rawPw = String(row.Password || '').trim();
+        if (!id || id.length < 3 || username.length < 3 || rawPw.length < 6) continue;
+        const pwHash = await hashStaffPassword(rawPw);
+        const pwCipher = await encryptStaffPassword(ownerUid, rawPw);
+        const ref = doc(db, 'workspaces', ownerUid, 'staff', id);
+        const fields = {
+          username,
+          passwordHash: pwHash,
+          passwordCipher: pwCipher,
+          namaLengkap: cleanStr(row.Nama_Lengkap || username, 120),
+          role: ['Admin', 'Kasir', 'Teknisi'].includes(String(row.Role)) ? String(row.Role) : 'Kasir',
+          status: String(row.Status) === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+          updatedAt: serverTimestamp(),
+        };
+        if (existingStaffIds.has(id)) {
+          batch.update(ref, fields);
+        } else {
+          batch.set(ref, {
+            idUser: id,
+            ...fields,
+            ownerUid,
+            allowedEmails,
+            createdAt: serverTimestamp(),
+          });
+        }
+        stats.users++;
+      }
+    }
+
+    await batch.commit();
+    return stats;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `workspaces/${ownerUid}`);
+  }
+}
+
+const APP_RESET_PASSCODE = 'RESET';
+
+export async function resetWorkspaceToFreshDoc(
+  ownerUid: string,
+  passcode: string,
+  options?: {
+    staffMode?: 'keep_all' | 'keep_current' | 'delete_all';
+    currentStaffId?: string;
+    resetSettings?: boolean;
+  }
+): Promise<{
+  deletedPelanggan: number;
+  deletedPembayaran: number;
+  deletedPengeluaran: number;
+  deletedStaff: number;
+  deletedPublicInvoices: number;
+}> {
+  if (String(passcode || '').trim() !== APP_RESET_PASSCODE) {
+    throw new Error('Sandi reset salah. Masukkan sandi yang benar untuk mereset aplikasi.');
+  }
+
+  const path = `workspaces/${ownerUid}`;
+  try {
+    const [custSnap, paySnap, expSnap, staffSnap] = await Promise.all([
+      getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
+      getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'staff')),
+    ]);
+
+    const currentYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const invoiceIds = new Set<string>();
+    for (const d of custSnap.docs) {
+      const custId = String(d.data().idPelanggan || d.id);
+      if (custId) invoiceIds.add(cleanId(`${ownerUid}_${custId}_${currentYm}`, 128));
+    }
+    for (const d of paySnap.docs) {
+      const custId = String(d.data().idPelanggan || '');
+      const bulan = String(d.data().bulanTagihan || '');
+      if (custId && bulan) invoiceIds.add(cleanId(`${ownerUid}_${custId}_${bulan}`, 128));
+    }
+
+    const publicRefsToDelete: Array<ReturnType<typeof doc>> = [];
+    const invoiceIdList = Array.from(invoiceIds);
+    for (let i = 0; i < invoiceIdList.length; i += 25) {
+      const chunk = invoiceIdList.slice(i, i + 25);
+      const snaps = await Promise.all(
+        chunk.map((invId) => getDoc(doc(db, 'publicInvoices', invId)).catch(() => null))
+      );
+      for (const s of snaps) {
+        if (s && s.exists() && String(s.data().ownerUid || '') === ownerUid) {
+          publicRefsToDelete.push(s.ref);
+        }
+      }
+    }
+
+    const staffMode = options?.staffMode || 'keep_current';
+    const keepStaffId = options?.currentStaffId || '';
+    const staffRefsToDelete = staffSnap.docs
+      .filter((d) => {
+        if (staffMode === 'delete_all') return true;
+        if (staffMode === 'keep_current') return d.id !== keepStaffId;
+        return false;
+      })
+      .map((d) => d.ref);
+
+    const allDeleteRefs = [
+      ...custSnap.docs.map((d) => d.ref),
+      ...paySnap.docs.map((d) => d.ref),
+      ...expSnap.docs.map((d) => d.ref),
+      ...publicRefsToDelete,
+      ...staffRefsToDelete,
+    ];
+
+    for (let i = 0; i < allDeleteRefs.length; i += 400) {
+      const batch = writeBatch(db);
+      const slice = allDeleteRefs.slice(i, i + 400);
+      for (const ref of slice) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    if (options?.resetSettings !== false) {
+      const defaultsMap: Record<string, string> = Object.fromEntries(DEFAULT_SETTINGS_ENTRIES);
+      await updatePengaturanDocs(ownerUid, {
+        ...defaultsMap,
+        NAMA_ISP: 'NetBill Pro',
+        ALAMAT_ISP: '',
+        KONTAK_ISP: '',
+        DAFTAR_BANK: '[]',
+        QRIS_IMAGE: '',
+        LINK_INVOICE_BASE: '',
+        INFO_REKENING: '',
+        THERMAL_BT_DEVICE_ID: '',
+        THERMAL_BT_DEVICE_NAME: '',
+        THERMAL_BT_SERVICE_UUID: '',
+        THERMAL_BT_CHAR_UUID: '',
+      });
+    }
+
+    return {
+      deletedPelanggan: custSnap.size,
+      deletedPembayaran: paySnap.size,
+      deletedPengeluaran: expSnap.size,
+      deletedStaff: staffRefsToDelete.length,
+      deletedPublicInvoices: publicRefsToDelete.length,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Sandi reset salah')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
