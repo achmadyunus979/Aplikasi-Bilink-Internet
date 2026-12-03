@@ -247,7 +247,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <span aria-hidden="true">·</span>
               <span>Sinkron Antar Email</span>
               <span aria-hidden="true">·</span>
-              <span>Invoice Publik /exec</span>
+              <span>Invoice Publik Ringkas</span>
             </div>
           </div>
 
@@ -627,7 +627,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               onClick={onOpenSampleInvoice}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>Buka Contoh Invoice Publik (/exec)</span>
+              <span>Buka Contoh Invoice Publik</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

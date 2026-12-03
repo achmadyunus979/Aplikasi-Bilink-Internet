@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, MessageCircle, Printer, QrCode, Wifi } from 'lucide-react';
-import { getPublicInvoiceFromFirestore } from '../services/firestoreService.ts';
+import {
+  getPublicInvoiceByIdFromFirestore,
+  getPublicInvoiceFromFirestore,
+} from '../services/firestoreService.ts';
 import { formatBulanLabel, formatRupiah, normalizeWaNumber } from '../utils/format.ts';
 import type { PublicInvoiceData } from '../types.ts';
 
 interface PublicInvoiceViewProps {
+  shortId?: string;
   workspaceUid?: string;
   customerId: string;
   bulan: string;
@@ -12,6 +16,7 @@ interface PublicInvoiceViewProps {
 }
 
 export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
+  shortId,
   workspaceUid,
   customerId,
   bulan,
@@ -28,6 +33,18 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
 
     const load = async () => {
       try {
+        if (shortId) {
+          const shortData = await getPublicInvoiceByIdFromFirestore(shortId);
+          if (shortData) {
+            if (active) setData(shortData);
+            return;
+          }
+          if (!customerId) {
+            throw new Error(
+              'Nota online tidak ditemukan. Pastikan admin sudah menyinkronkan atau mengirim ulang tautan terbaru.'
+            );
+          }
+        }
         if (workspaceUid && customerId && bulan) {
           const fsData = await getPublicInvoiceFromFirestore(workspaceUid, customerId, bulan);
           if (fsData) {
@@ -56,7 +73,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
     return () => {
       active = false;
     };
-  }, [workspaceUid, customerId, bulan, trxId]);
+  }, [shortId, workspaceUid, customerId, bulan, trxId]);
 
   if (loading) {
     return (

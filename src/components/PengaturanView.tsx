@@ -1277,9 +1277,12 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
                     type="text"
                     value={linkBase}
                     onChange={(e) => setLinkBase(e.target.value)}
-                    placeholder={`${window.location.origin}/exec`}
+                    placeholder={window.location.origin}
                     className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
                   />
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                    Kosongkan untuk tautan singkat otomatis (<code className="font-mono">/n/xxxxxxxxxx</code>).
+                  </p>
                 </div>
               </div>
               <div>
@@ -1412,7 +1415,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
               <span>Koneksi &amp; Deploy ke Vercel</span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Aplikasi ini sudah siap dihubungkan ke Vercel (SPA Vite + API Serverless untuk Suara Gemini AI &amp; Invoice /exec). Setelah deploy di Vercel, tambahkan domain Vercel Anda ke <strong>Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains</strong> agar tidak muncul error <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">auth/unauthorized-domain</code>. Bila memakai project Firebase milik sendiri, isi variabel <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">VITE_FIREBASE_*</code> &amp; <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">FIREBASE_PROJECT_ID</code> di Vercel, serta <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">GEMINI_API_KEY</code> bila ingin memakai suara Gemini AI.
+              Aplikasi ini sudah siap dihubungkan ke Vercel (SPA Vite + API Serverless untuk Suara Gemini AI &amp; Nota Online Ringkas <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">/n/</code>). Setelah deploy di Vercel, tambahkan domain Vercel Anda ke <strong>Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains</strong> agar tidak muncul error <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">auth/unauthorized-domain</code>. Bila memakai project Firebase milik sendiri, isi variabel <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">VITE_FIREBASE_*</code> &amp; <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">FIREBASE_PROJECT_ID</code> di Vercel, serta <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-muted)] font-mono">GEMINI_API_KEY</code> bila ingin memakai suara Gemini AI.
             </p>
             {typeof window !== 'undefined' && (
               <div className="flex flex-wrap items-center gap-2">

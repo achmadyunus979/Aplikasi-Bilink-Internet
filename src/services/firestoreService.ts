@@ -14,7 +14,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
-import { normalizeWaNumber, parseBankList } from '../utils/format.ts';
+import { buildShortInvoiceCode, normalizeWaNumber, parseBankList } from '../utils/format.ts';
 import type {
   DashboardSummary,
   Pelanggan,
@@ -1220,31 +1220,44 @@ export async function syncPublicInvoiceSnapshot(
   pembayaran: Pembayaran | null,
   settings: Partial<SettingsMap>
 ): Promise<void> {
-  const invoiceId = cleanId(`${ownerUid}_${pelanggan.ID_Pelanggan}_${bulan}`, 128);
-  const path = `publicInvoices/${invoiceId}`;
+  const legacyId = cleanId(`${ownerUid}_${pelanggan.ID_Pelanggan}_${bulan}`, 128);
+  const shortId = buildShortInvoiceCode(ownerUid, pelanggan.ID_Pelanggan, bulan);
+  const path = `publicInvoices/${shortId}`;
+  const basePayload = {
+    ownerUid,
+    idPelanggan: cleanId(pelanggan.ID_Pelanggan, 64),
+    namaPelanggan: cleanStr(pelanggan.Nama, 120),
+    paketInternet: cleanStr(pelanggan.Paket_Internet, 100),
+    tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(pelanggan.Tanggal_Jatuh_Tempo || 10))),
+    statusLayanan: pelanggan.Status_Layanan,
+    bulan,
+    nominal: Math.max(0, Number(pembayaran ? pembayaran.Nominal_Bayar : pelanggan.Harga_Langganan) || 0),
+    statusBayar: pembayaran ? 'LUNAS' : 'BELUM BAYAR',
+    idTransaksi: cleanStr(pembayaran?.ID_Transaksi || '', 64),
+    tanggalBayar: cleanStr(pembayaran?.Tanggal_Bayar || '', 16),
+    metodeBayar: cleanStr(pembayaran?.Metode_Bayar || '', 32),
+    ispNama: cleanStr(settings.NAMA_ISP || 'NetBill Pro ISP', 120),
+    ispAlamat: cleanStr(settings.ALAMAT_ISP || '', 300),
+    ispKontak: cleanStr(settings.KONTAK_ISP || '', 32),
+    infoRekening: cleanStr(settings.INFO_REKENING || '', 500),
+    daftarBank: cleanStr(settings.DAFTAR_BANK || '[]', 8000),
+    qrisImage: String(settings.QRIS_IMAGE || '').slice(0, 350000),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    await setDoc(doc(db, 'publicInvoices', invoiceId), {
-      invoiceId,
-      ownerUid,
-      idPelanggan: cleanId(pelanggan.ID_Pelanggan, 64),
-      namaPelanggan: cleanStr(pelanggan.Nama, 120),
-      paketInternet: cleanStr(pelanggan.Paket_Internet, 100),
-      tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(pelanggan.Tanggal_Jatuh_Tempo || 10))),
-      statusLayanan: pelanggan.Status_Layanan,
-      bulan,
-      nominal: Math.max(0, Number(pembayaran ? pembayaran.Nominal_Bayar : pelanggan.Harga_Langganan) || 0),
-      statusBayar: pembayaran ? 'LUNAS' : 'BELUM BAYAR',
-      idTransaksi: cleanStr(pembayaran?.ID_Transaksi || '', 64),
-      tanggalBayar: cleanStr(pembayaran?.Tanggal_Bayar || '', 16),
-      metodeBayar: cleanStr(pembayaran?.Metode_Bayar || '', 32),
-      ispNama: cleanStr(settings.NAMA_ISP || 'NetBill Pro ISP', 120),
-      ispAlamat: cleanStr(settings.ALAMAT_ISP || '', 300),
-      ispKontak: cleanStr(settings.KONTAK_ISP || '', 32),
-      infoRekening: cleanStr(settings.INFO_REKENING || '', 500),
-      daftarBank: cleanStr(settings.DAFTAR_BANK || '[]', 8000),
-      qrisImage: String(settings.QRIS_IMAGE || '').slice(0, 350000),
-      updatedAt: serverTimestamp(),
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'publicInvoices', shortId), {
+      invoiceId: shortId,
+      ...basePayload,
     });
+    if (legacyId && legacyId !== shortId) {
+      batch.set(doc(db, 'publicInvoices', legacyId), {
+        invoiceId: legacyId,
+        ...basePayload,
+      });
+    }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -1635,12 +1648,11 @@ export async function deleteStaffDoc(ownerUid: string, idUser: string): Promise<
   }
 }
 
-export async function getPublicInvoiceFromFirestore(
-  workspaceUid: string,
-  pelangganId: string,
-  bulan: string
+export async function getPublicInvoiceByIdFromFirestore(
+  rawInvoiceId: string
 ): Promise<PublicInvoiceData | null> {
-  const invoiceId = cleanId(`${workspaceUid}_${pelangganId}_${bulan}`, 128);
+  const invoiceId = cleanId(rawInvoiceId, 128);
+  if (!invoiceId) return null;
   const path = `publicInvoices/${invoiceId}`;
   try {
     const snap = await getDoc(doc(db, 'publicInvoices', invoiceId));
@@ -1686,6 +1698,18 @@ export async function getPublicInvoiceFromFirestore(
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
+}
+
+export async function getPublicInvoiceFromFirestore(
+  workspaceUid: string,
+  pelangganId: string,
+  bulan: string
+): Promise<PublicInvoiceData | null> {
+  const shortId = buildShortInvoiceCode(workspaceUid, pelangganId, bulan);
+  const shortMatch = await getPublicInvoiceByIdFromFirestore(shortId);
+  if (shortMatch) return shortMatch;
+  const legacyId = cleanId(`${workspaceUid}_${pelangganId}_${bulan}`, 128);
+  return getPublicInvoiceByIdFromFirestore(legacyId);
 }
 
 export async function importAllSheetsToFirestore(
@@ -1896,12 +1920,18 @@ export async function resetWorkspaceToFreshDoc(
     const invoiceIds = new Set<string>();
     for (const d of custSnap.docs) {
       const custId = String(d.data().idPelanggan || d.id);
-      if (custId) invoiceIds.add(cleanId(`${ownerUid}_${custId}_${currentYm}`, 128));
+      if (custId) {
+        invoiceIds.add(cleanId(`${ownerUid}_${custId}_${currentYm}`, 128));
+        invoiceIds.add(buildShortInvoiceCode(ownerUid, custId, currentYm));
+      }
     }
     for (const d of paySnap.docs) {
       const custId = String(d.data().idPelanggan || '');
       const bulan = String(d.data().bulanTagihan || '');
-      if (custId && bulan) invoiceIds.add(cleanId(`${ownerUid}_${custId}_${bulan}`, 128));
+      if (custId && bulan) {
+        invoiceIds.add(cleanId(`${ownerUid}_${custId}_${bulan}`, 128));
+        invoiceIds.add(buildShortInvoiceCode(ownerUid, custId, bulan));
+      }
     }
 
     const publicRefsToDelete: Array<ReturnType<typeof doc>> = [];

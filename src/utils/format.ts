@@ -87,6 +87,47 @@ export function parseBankList(jsonStr: string | undefined): BankAccount[] {
   }
 }
 
+const SHORT_CODE_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function sanitizeIdPart(val: string, maxLen = 64): string {
+  return String(val || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, maxLen);
+}
+
+function mix64Hash(input: string, seed: bigint): bigint {
+  let h = seed & 0xffffffffffffffffn;
+  for (let i = 0; i < input.length; i++) {
+    h ^= BigInt(input.charCodeAt(i));
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+    h ^= h >> 30n;
+    h = (h * 0xbf58476d1ce4e5b9n) & 0xffffffffffffffffn;
+    h ^= h >> 27n;
+  }
+  h = (h * 0x94d049bb133111ebn) & 0xffffffffffffffffn;
+  h ^= h >> 31n;
+  return h;
+}
+
+export function buildShortInvoiceCode(
+  workspaceUid: string,
+  pelangganId: string,
+  bulan: string
+): string {
+  const normalizedKey = `${String(workspaceUid || '').trim()}|${sanitizeIdPart(pelangganId, 64)}|${String(bulan || '').trim()}`;
+  const h1 = mix64Hash(normalizedKey, 0xcbf29ce484222325n);
+  const h2 = mix64Hash(`${normalizedKey}#n1`, 0x9e3779b97f4a7c15n);
+  const modulus = 62n ** 10n;
+  let combined = ((h1 ^ (h2 << 13n) ^ (h2 >> 19n)) & 0xffffffffffffffffn) % modulus;
+  let out = '';
+  for (let i = 0; i < 10; i++) {
+    out = SHORT_CODE_ALPHABET[Number(combined % 62n)] + out;
+    combined /= 62n;
+  }
+  return out;
+}
+
 export function buildPublicInvoiceUrl(
   baseSetting: string | undefined,
   pelangganId: string,
@@ -95,9 +136,17 @@ export function buildPublicInvoiceUrl(
   workspaceUid?: string
 ): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const rawBase = (baseSetting || '').trim();
-  let base = rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : `${origin}/exec`;
-  base = base.replace(/\/+$/, '');
+  const rawBase = (baseSetting || '').trim().replace(/\/+$/, '');
+  const hasExplicitLegacyExec =
+    Boolean(rawBase) && (rawBase.includes('?') || /\/exec$/i.test(rawBase));
+
+  if (!hasExplicitLegacyExec && workspaceUid) {
+    const shortBase = rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : origin;
+    const code = buildShortInvoiceCode(workspaceUid, pelangganId, bulan);
+    return `${shortBase}/n/${code}`;
+  }
+
+  const base = rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : `${origin}/exec`;
   const params = new URLSearchParams();
   if (workspaceUid) params.set('w', workspaceUid);
   params.set('id', pelangganId);

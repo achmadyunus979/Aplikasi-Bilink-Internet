@@ -38,7 +38,7 @@ import {
   stopAiAudio,
   unlockAudioPlayback,
 } from './utils/aiVoice.ts';
-import { getCurrentMonth } from './utils/format.ts';
+import { buildShortInvoiceCode, getCurrentMonth } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -75,6 +75,7 @@ type NavKey =
 
 interface InvoiceRouteState {
   active: boolean;
+  shortId?: string;
   workspaceUid?: string;
   customerId: string;
   bulan: string;
@@ -192,6 +193,15 @@ function getInitialInvoiceRoute(): InvoiceRouteState {
     return { active: false, customerId: '', bulan: getCurrentMonth() };
   }
   const path = window.location.pathname;
+  const shortMatch = path.match(/(?:^|\/)n\/([a-zA-Z0-9_-]{5,128})\/?$/);
+  if (shortMatch) {
+    return {
+      active: true,
+      shortId: shortMatch[1],
+      customerId: '',
+      bulan: getCurrentMonth(),
+    };
+  }
   const params = new URLSearchParams(window.location.search);
   const w = params.get('w') || '';
   const id = params.get('id') || '';
@@ -281,10 +291,33 @@ export default function App() {
   }, []);
 
   const openPublicInvoiceView = useCallback((next: Omit<InvoiceRouteState, 'active'>) => {
+    const resolvedCustomerId = next.customerId || 'PLG-001';
+    const resolvedBulan = next.bulan || getCurrentMonth();
+    const shortId =
+      next.shortId ||
+      (next.workspaceUid
+        ? buildShortInvoiceCode(next.workspaceUid, resolvedCustomerId, resolvedBulan)
+        : undefined);
+
+    if (shortId) {
+      if (typeof window !== 'undefined') {
+        window.history.pushState({}, '', `/n/${shortId}`);
+      }
+      setPublicInvoice({
+        active: true,
+        shortId,
+        workspaceUid: next.workspaceUid,
+        customerId: resolvedCustomerId,
+        bulan: resolvedBulan,
+        trxId: next.trxId,
+      });
+      return;
+    }
+
     const params = new URLSearchParams();
     if (next.workspaceUid) params.set('w', next.workspaceUid);
-    if (next.customerId) params.set('id', next.customerId);
-    if (next.bulan) params.set('bulan', next.bulan);
+    params.set('id', resolvedCustomerId);
+    params.set('bulan', resolvedBulan);
     if (next.trxId) params.set('trx', next.trxId);
     const nextUrl = `/exec?${params.toString()}`;
     if (typeof window !== 'undefined') {
@@ -293,8 +326,8 @@ export default function App() {
     setPublicInvoice({
       active: true,
       workspaceUid: next.workspaceUid,
-      customerId: next.customerId || 'PLG-001',
-      bulan: next.bulan || getCurrentMonth(),
+      customerId: resolvedCustomerId,
+      bulan: resolvedBulan,
       trxId: next.trxId,
     });
   }, []);
@@ -710,10 +743,11 @@ export default function App() {
     }
   }, [user, navItems, activeNav]);
 
-  // Public Online Invoice (/exec) view accessible without authentication
+  // Public Online Invoice (/n/<code> or /exec) view accessible without authentication
   if (publicInvoice.active) {
     return (
       <PublicInvoiceView
+        shortId={publicInvoice.shortId}
         workspaceUid={publicInvoice.workspaceUid || activeWorkspaceUid || undefined}
         customerId={publicInvoice.customerId}
         bulan={publicInvoice.bulan}
@@ -987,7 +1021,7 @@ export default function App() {
               }}
               className="px-3 py-1.5 rounded-lg border app-surface-muted text-xs font-semibold hover:opacity-85 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Preview Invoice /exec
+              Preview Invoice
             </button>
 
             <div className="relative" ref={logoutMenuRef}>
