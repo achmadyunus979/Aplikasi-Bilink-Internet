@@ -112,11 +112,19 @@ export interface DashboardSummary {
   }>;
 }
 
+export interface PublicInvoiceBillingPeriod {
+  startDate: string;
+  endDate: string;
+  months: string[];
+  unitHarga: number;
+}
+
 export interface PublicInvoiceData {
   pelanggan: Pelanggan;
   bulan: string;
   pembayaran: Pembayaran | null;
   status: 'LUNAS' | 'BELUM BAYAR';
+  periodeTagihan?: PublicInvoiceBillingPeriod;
   isp: {
     nama: string;
     alamat: string;

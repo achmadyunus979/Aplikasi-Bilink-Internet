@@ -14,7 +14,14 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
-import { buildShortInvoiceCode, normalizeWaNumber, parseBankList } from '../utils/format.ts';
+import {
+  buildShortInvoiceCode,
+  getMonthEndDate,
+  getMonthRange,
+  getMonthStartDate,
+  normalizeWaNumber,
+  parseBankList,
+} from '../utils/format.ts';
 import type {
   DashboardSummary,
   Pelanggan,
@@ -1213,16 +1220,64 @@ export async function deletePelangganDoc(ownerUid: string, id: string): Promise<
   }
 }
 
+export interface PublicInvoiceSyncPeriod {
+  startDate?: string;
+  endDate?: string;
+  months?: string[];
+  totalNominal?: number;
+  unitHarga?: number;
+}
+
 export async function syncPublicInvoiceSnapshot(
   ownerUid: string,
   pelanggan: Pelanggan,
   bulan: string,
   pembayaran: Pembayaran | null,
-  settings: Partial<SettingsMap>
+  settings: Partial<SettingsMap>,
+  billingPeriod?: PublicInvoiceSyncPeriod
 ): Promise<void> {
   const legacyId = cleanId(`${ownerUid}_${pelanggan.ID_Pelanggan}_${bulan}`, 128);
   const shortId = buildShortInvoiceCode(ownerUid, pelanggan.ID_Pelanggan, bulan);
   const path = `publicInvoices/${shortId}`;
+
+  const validMonths = (billingPeriod?.months || []).filter((m) => /^\d{4}-\d{2}$/.test(m));
+  const hasRangeOverride =
+    !pembayaran &&
+    Boolean(
+      billingPeriod &&
+        (validMonths.length > 1 ||
+          (billingPeriod.startDate && billingPeriod.endDate &&
+            (billingPeriod.startDate !== getMonthStartDate(bulan) ||
+              billingPeriod.endDate !== getMonthEndDate(bulan))))
+    );
+
+  const unitHarga = Math.max(
+    0,
+    Math.round(billingPeriod?.unitHarga ?? pelanggan.Harga_Langganan) || 0
+  );
+  const effectiveNominal = pembayaran
+    ? Number(pembayaran.Nominal_Bayar) || 0
+    : billingPeriod?.totalNominal !== undefined
+    ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
+    : Math.max(0, Number(pelanggan.Harga_Langganan) || 0);
+
+  let encodedRangeTx = cleanStr(pembayaran?.ID_Transaksi || '', 64);
+  let encodedUnitPay = cleanStr(pembayaran?.Tanggal_Bayar || '', 16);
+  let encodedMonths = cleanStr(pembayaran?.Metode_Bayar || '', 32);
+
+  if (hasRangeOverride) {
+    const monthsList = validMonths.length > 0 ? validMonths : [bulan];
+    const sDate = billingPeriod?.startDate || getMonthStartDate(monthsList[0]);
+    const eDate = billingPeriod?.endDate || getMonthEndDate(monthsList[monthsList.length - 1]);
+    encodedRangeTx = `RNG:${sDate}..${eDate}`.slice(0, 64);
+    encodedUnitPay = `UNIT:${unitHarga}`.slice(0, 16);
+    const joined = monthsList.join(',');
+    encodedMonths =
+      joined.length <= 32
+        ? joined
+        : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(0, 32);
+  }
+
   const basePayload = {
     ownerUid,
     idPelanggan: cleanId(pelanggan.ID_Pelanggan, 64),
@@ -1231,11 +1286,11 @@ export async function syncPublicInvoiceSnapshot(
     tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(pelanggan.Tanggal_Jatuh_Tempo || 10))),
     statusLayanan: pelanggan.Status_Layanan,
     bulan,
-    nominal: Math.max(0, Number(pembayaran ? pembayaran.Nominal_Bayar : pelanggan.Harga_Langganan) || 0),
+    nominal: effectiveNominal,
     statusBayar: pembayaran ? 'LUNAS' : 'BELUM BAYAR',
-    idTransaksi: cleanStr(pembayaran?.ID_Transaksi || '', 64),
-    tanggalBayar: cleanStr(pembayaran?.Tanggal_Bayar || '', 16),
-    metodeBayar: cleanStr(pembayaran?.Metode_Bayar || '', 32),
+    idTransaksi: encodedRangeTx,
+    tanggalBayar: encodedUnitPay,
+    metodeBayar: encodedMonths,
     ispNama: cleanStr(settings.NAMA_ISP || 'NetBill Pro ISP', 120),
     ispAlamat: cleanStr(settings.ALAMAT_ISP || '', 300),
     ispKontak: cleanStr(settings.KONTAK_ISP || '', 32),
@@ -1658,6 +1713,40 @@ export async function getPublicInvoiceByIdFromFirestore(
     const snap = await getDoc(doc(db, 'publicInvoices', invoiceId));
     if (!snap.exists()) return null;
     const d = snap.data();
+    let periodeTagihan: PublicInvoiceData['periodeTagihan'];
+    const rawTx = String(d.idTransaksi || '');
+    if (d.statusBayar !== 'LUNAS' && rawTx.startsWith('RNG:')) {
+      const [sDate = '', eDate = ''] = rawTx.slice(4).split('..');
+      const rawUnit = String(d.tanggalBayar || '');
+      const parsedUnit = rawUnit.startsWith('UNIT:')
+        ? Number(rawUnit.slice(5))
+        : Number(d.nominal) || 0;
+      const rawMonths = String(d.metodeBayar || '');
+      let months: string[] = [];
+      if (rawMonths.includes('..')) {
+        const [ymPart, countPart] = rawMonths.split('#');
+        const startYm = ymPart.split('..')[0];
+        const count = Math.min(12, Math.max(1, Number(countPart) || 1));
+        if (/^\d{4}-\d{2}$/.test(startYm)) {
+          months = getMonthRange(startYm, count);
+        }
+      } else if (rawMonths) {
+        months = rawMonths
+          .split(',')
+          .map((m) => m.trim())
+          .filter((m) => /^\d{4}-\d{2}$/.test(m));
+      }
+      if (months.length === 0 && /^\d{4}-\d{2}$/.test(String(d.bulan || ''))) {
+        months = [String(d.bulan)];
+      }
+      periodeTagihan = {
+        startDate: sDate,
+        endDate: eDate,
+        months,
+        unitHarga: Number.isFinite(parsedUnit) && parsedUnit >= 0 ? parsedUnit : Number(d.nominal) || 0,
+      };
+    }
+
     return {
       pelanggan: {
         ID_Pelanggan: String(d.idPelanggan),
@@ -1671,6 +1760,7 @@ export async function getPublicInvoiceByIdFromFirestore(
       },
       bulan: String(d.bulan),
       status: d.statusBayar === 'LUNAS' ? 'LUNAS' : 'BELUM BAYAR',
+      periodeTagihan,
       pembayaran:
         d.statusBayar === 'LUNAS'
           ? {

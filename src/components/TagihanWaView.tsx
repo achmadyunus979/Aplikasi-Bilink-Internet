@@ -1,16 +1,32 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Check, Copy, ExternalLink, MessageCircle, Save, Search, X } from 'lucide-react';
+import {
+  CalendarClock,
+  CalendarRange,
+  Check,
+  Copy,
+  ExternalLink,
+  MessageCircle,
+  RotateCcw,
+  Save,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   syncPublicInvoiceSnapshot,
   updatePelangganJanjiBayar,
   updatePengaturanDocs,
 } from '../services/firestoreService.ts';
 import {
+  addMonthsToYm,
   buildPublicInvoiceUrl,
   compileWaTemplate,
   formatBulanLabel,
+  formatInvoicePeriodLabel,
   formatRupiah,
   formatShortDateId,
+  getMonthEndDate,
+  getMonthsBetweenDates,
+  getMonthStartDate,
   getTodayDate,
   normalizeWaNumber,
 } from '../utils/format.ts';
@@ -27,11 +43,18 @@ interface TagihanWaViewProps {
   onOpenPublicInvoice: (customerId: string, bulan: string, trxId?: string) => void;
 }
 
+interface CustomBillingRange {
+  startDate: string;
+  endDate: string;
+  selectedUnpaidMonths?: string[];
+}
+
 const VARIABLE_TOKENS = [
   '{nama}',
   '{alamat}',
   '{wa}',
   '{bulan}',
+  '{periode_tanggal}',
   '{paket}',
   '{nominal}',
   '{jatuh_tempo}',
@@ -40,6 +63,12 @@ const VARIABLE_TOKENS = [
   '{metode}',
   '{link_invoice}',
 ];
+
+function normalizeDatePair(startDate: string, endDate: string, fallbackBulan: string): [string, string] {
+  const s = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : getMonthStartDate(fallbackBulan);
+  const e = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : getMonthEndDate(fallbackBulan);
+  return s <= e ? [s, e] : [e, s];
+}
 
 export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
   ownerUid,
@@ -59,6 +88,17 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
   const [savingTpl, setSavingTpl] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [saveNotice, setSaveNotice] = useState('');
+
+  const [globalStartDate, setGlobalStartDate] = useState(() => getMonthStartDate(bulan));
+  const [globalEndDate, setGlobalEndDate] = useState(() => getMonthEndDate(bulan));
+  const [customRangeMap, setCustomRangeMap] = useState<Record<string, CustomBillingRange>>({});
+
+  const [rangeModalCustomer, setRangeModalCustomer] = useState<Pelanggan | null>(null);
+  const [modalStartDate, setModalStartDate] = useState('');
+  const [modalEndDate, setModalEndDate] = useState('');
+  const [modalSelectedMonths, setModalSelectedMonths] = useState<string[] | null>(null);
+  const [modalCopied, setModalCopied] = useState(false);
+
   const [janjiModalCustomer, setJanjiModalCustomer] = useState<Pelanggan | null>(null);
   const [janjiDateInput, setJanjiDateInput] = useState('');
   const [janjiNoteInput, setJanjiNoteInput] = useState('');
@@ -70,23 +110,96 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     setTplLunas(settings.TEMPLATE_LUNAS_WA || '');
   }, [settings.TEMPLATE_TAGIHAN_WA, settings.TEMPLATE_LUNAS_WA]);
 
+  useEffect(() => {
+    setGlobalStartDate(getMonthStartDate(bulan));
+    setGlobalEndDate(getMonthEndDate(bulan));
+    setCustomRangeMap({});
+  }, [bulan]);
+
   const payments = useMemo(
     () => allTransactions.filter((p) => p.Bulan_Tagihan === bulan),
     [allTransactions, bulan]
   );
 
+  const customerPayByMonthMap = useMemo(() => {
+    const map = new Map<string, Map<string, Pembayaran>>();
+    for (const p of allTransactions) {
+      let inner = map.get(p.ID_Pelanggan);
+      if (!inner) {
+        inner = new Map<string, Pembayaran>();
+        map.set(p.ID_Pelanggan, inner);
+      }
+      if (!inner.has(p.Bulan_Tagihan)) {
+        inner.set(p.Bulan_Tagihan, p);
+      }
+    }
+    return map;
+  }, [allTransactions]);
+
+  const applyGlobalPresetMonths = (monthCount: number) => {
+    const offset = -(Math.max(1, monthCount) - 1);
+    setGlobalStartDate(getMonthStartDate(addMonthsToYm(bulan, offset)));
+    setGlobalEndDate(getMonthEndDate(bulan));
+  };
+
+  const isGlobalCustomPeriod =
+    globalStartDate !== getMonthStartDate(bulan) || globalEndDate !== getMonthEndDate(bulan);
+
   const rows = useMemo(() => {
-    const trxMap = new Map(payments.map((p) => [p.ID_Pelanggan, p]));
     const q = search.trim().toLowerCase();
 
     return customers
       .filter((c) => c.Status_Layanan !== 'Nonaktif')
       .map((c) => {
-        const trx = trxMap.get(c.ID_Pelanggan) || null;
+        const custPayMap = customerPayByMonthMap.get(c.ID_Pelanggan) || new Map<string, Pembayaran>();
+        const customCfg = customRangeMap[c.ID_Pelanggan];
+        const [startDate, endDate] = normalizeDatePair(
+          customCfg?.startDate || globalStartDate,
+          customCfg?.endDate || globalEndDate,
+          bulan
+        );
+        const monthsInRange = getMonthsBetweenDates(startDate, endDate);
+        const allMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+        const allUnpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
+
+        const unpaidMonths =
+          customCfg?.selectedUnpaidMonths && allUnpaidInRange.length > 0
+            ? allUnpaidInRange.filter((ym) => customCfg.selectedUnpaidMonths!.includes(ym))
+            : allUnpaidInRange;
+
+        const effectiveUnpaidMonths =
+          customCfg?.selectedUnpaidMonths &&
+          customCfg.selectedUnpaidMonths.length === 0 &&
+          allUnpaidInRange.length > 0
+            ? allUnpaidInRange
+            : unpaidMonths;
+
+        const invoiceBulan = allMonths[allMonths.length - 1] || bulan;
+        const paidInRange = allMonths
+          .map((ym) => custPayMap.get(ym))
+          .filter((item): item is Pembayaran => Boolean(item));
+        const trx =
+          effectiveUnpaidMonths.length === 0
+            ? custPayMap.get(invoiceBulan) || paidInRange[paidInRange.length - 1] || null
+            : null;
+        const statusTagihan = effectiveUnpaidMonths.length === 0 ? ('LUNAS' as const) : ('BELUM' as const);
+        const totalNominal =
+          statusTagihan === 'LUNAS'
+            ? paidInRange.reduce((acc, item) => acc + Number(item.Nominal_Bayar || 0), 0) ||
+              Number(trx?.Nominal_Bayar || c.Harga_Langganan)
+            : effectiveUnpaidMonths.length * Number(c.Harga_Langganan || 0);
+
         return {
           pelanggan: c,
           trx,
-          statusTagihan: trx ? ('LUNAS' as const) : ('BELUM' as const),
+          statusTagihan,
+          startDate,
+          endDate,
+          invoiceBulan,
+          allMonths,
+          unpaidMonths: effectiveUnpaidMonths,
+          totalNominal,
+          hasCustomRange: Boolean(customCfg),
         };
       })
       .filter((item) => {
@@ -105,7 +218,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         }
         return true;
       });
-  }, [customers, payments, statusFilter, search]);
+  }, [customers, customerPayByMonthMap, customRangeMap, globalStartDate, globalEndDate, bulan, statusFilter, search]);
 
   const canManageJanji = userRole === 'Admin' || userRole === 'Kasir';
 
@@ -133,6 +246,118 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     } finally {
       setSavingJanji(false);
     }
+  };
+
+  const openRangeModal = (cust: Pelanggan) => {
+    const customCfg = customRangeMap[cust.ID_Pelanggan];
+    const [s, e] = normalizeDatePair(
+      customCfg?.startDate || globalStartDate,
+      customCfg?.endDate || globalEndDate,
+      bulan
+    );
+    setRangeModalCustomer(cust);
+    setModalStartDate(s);
+    setModalEndDate(e);
+    setModalSelectedMonths(customCfg?.selectedUnpaidMonths ?? null);
+    setModalCopied(false);
+  };
+
+  const modalRangePreview = useMemo(() => {
+    if (!rangeModalCustomer) return null;
+    const custPayMap =
+      customerPayByMonthMap.get(rangeModalCustomer.ID_Pelanggan) || new Map<string, Pembayaran>();
+    const [sDate, eDate] = normalizeDatePair(modalStartDate, modalEndDate, bulan);
+    const monthsInRange = getMonthsBetweenDates(sDate, eDate);
+    const allMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+    const unpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
+    const activeUnpaid =
+      modalSelectedMonths && unpaidInRange.length > 0
+        ? unpaidInRange.filter((ym) => modalSelectedMonths.includes(ym))
+        : unpaidInRange;
+    const effectiveUnpaid =
+      modalSelectedMonths && modalSelectedMonths.length === 0 && unpaidInRange.length > 0
+        ? []
+        : activeUnpaid;
+    const invoiceBulan = allMonths[allMonths.length - 1] || bulan;
+    const paidInRange = allMonths
+      .map((ym) => custPayMap.get(ym))
+      .filter((item): item is Pembayaran => Boolean(item));
+    const trx =
+      effectiveUnpaid.length === 0
+        ? custPayMap.get(invoiceBulan) || paidInRange[paidInRange.length - 1] || null
+        : null;
+    const totalNominal =
+      effectiveUnpaid.length > 0
+        ? effectiveUnpaid.length * Number(rangeModalCustomer.Harga_Langganan || 0)
+        : paidInRange.reduce((acc, item) => acc + Number(item.Nominal_Bayar || 0), 0) ||
+          Number(trx?.Nominal_Bayar || rangeModalCustomer.Harga_Langganan || 0);
+
+    const waText = compileWaTemplate(
+      effectiveUnpaid.length > 0 ? tplTagihan : tplLunas,
+      rangeModalCustomer,
+      invoiceBulan,
+      settings,
+      trx,
+      ownerUid,
+      effectiveUnpaid.length > 0
+        ? {
+            startDate: sDate,
+            endDate: eDate,
+            unpaidMonths: effectiveUnpaid,
+            nominal: totalNominal,
+          }
+        : {
+            bulanLabel: formatInvoicePeriodLabel(allMonths, sDate, eDate, invoiceBulan),
+            nominal: totalNominal,
+            startDate: sDate,
+            endDate: eDate,
+          }
+    );
+
+    const invoiceUrl = buildPublicInvoiceUrl(
+      settings.LINK_INVOICE_BASE,
+      rangeModalCustomer.ID_Pelanggan,
+      invoiceBulan,
+      trx?.ID_Transaksi,
+      ownerUid
+    );
+
+    return {
+      startDate: sDate,
+      endDate: eDate,
+      allMonths,
+      unpaidInRange,
+      effectiveUnpaid,
+      custPayMap,
+      invoiceBulan,
+      trx,
+      totalNominal,
+      waText,
+      invoiceUrl,
+    };
+  }, [
+    rangeModalCustomer,
+    customerPayByMonthMap,
+    modalStartDate,
+    modalEndDate,
+    modalSelectedMonths,
+    bulan,
+    tplTagihan,
+    tplLunas,
+    settings,
+    ownerUid,
+  ]);
+
+  const applyRangeModalToCustomer = () => {
+    if (!rangeModalCustomer || !modalRangePreview) return;
+    setCustomRangeMap((prev) => ({
+      ...prev,
+      [rangeModalCustomer.ID_Pelanggan]: {
+        startDate: modalRangePreview.startDate,
+        endDate: modalRangePreview.endDate,
+        selectedUnpaidMonths: modalRangePreview.effectiveUnpaid,
+      },
+    }));
   };
 
   const previewSampleCustomer: Pelanggan = customers[0] || {
@@ -174,17 +399,36 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     }
   };
 
-  const handleCopyInvoiceLink = (pelanggan: Pelanggan, trx: Pembayaran | null) => {
-    void syncPublicInvoiceSnapshot(ownerUid, pelanggan, bulan, trx, settings).catch(() => {});
+  const syncRowInvoiceSnapshot = (row: (typeof rows)[number]) => {
+    return syncPublicInvoiceSnapshot(
+      ownerUid,
+      row.pelanggan,
+      row.invoiceBulan,
+      row.trx,
+      settings,
+      row.statusTagihan === 'BELUM'
+        ? {
+            startDate: row.startDate,
+            endDate: row.endDate,
+            months: row.unpaidMonths,
+            totalNominal: row.totalNominal,
+            unitHarga: row.pelanggan.Harga_Langganan,
+          }
+        : undefined
+    );
+  };
+
+  const handleCopyInvoiceLink = (row: (typeof rows)[number]) => {
+    void syncRowInvoiceSnapshot(row).catch(() => {});
     const url = buildPublicInvoiceUrl(
       settings.LINK_INVOICE_BASE,
-      pelanggan.ID_Pelanggan,
-      bulan,
-      trx?.ID_Transaksi,
+      row.pelanggan.ID_Pelanggan,
+      row.invoiceBulan,
+      row.trx?.ID_Transaksi,
       ownerUid
     );
     navigator.clipboard.writeText(url).then(() => {
-      setCopiedId(pelanggan.ID_Pelanggan);
+      setCopiedId(row.pelanggan.ID_Pelanggan);
       setTimeout(() => setCopiedId(''), 2000);
     });
   };
@@ -195,7 +439,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         <div>
           <h2 className="text-xl font-bold tracking-tight">Tagihan Bulanan &amp; WhatsApp 1-Klik</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Kirim tagihan atau struk lunas otomatis beserta tautan Invoice Online Publik
+            Atur rentang tanggal tagihan agar tunggakan bulan sebelumnya otomatis masuk ke WA &amp; link nota online
           </p>
         </div>
 
@@ -233,6 +477,78 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
 
       {activeTab === 'list' ? (
         <div className="p-5 rounded-xl border app-surface space-y-4">
+          {/* Global Billing Date Range Bar */}
+          <div className="p-3.5 rounded-xl border app-surface-muted flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] mr-1">
+                <CalendarRange className="w-4 h-4 text-emerald-500" />
+                <span>Rentang Tagihan:</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="wa-start-date" className="text-[11px] text-[var(--text-muted)]">
+                  Dari
+                </label>
+                <input
+                  id="wa-start-date"
+                  type="date"
+                  value={globalStartDate}
+                  onChange={(e) => setGlobalStartDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border app-surface text-xs font-mono"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="wa-end-date" className="text-[11px] text-[var(--text-muted)]">
+                  s/d
+                </label>
+                <input
+                  id="wa-end-date"
+                  type="date"
+                  value={globalEndDate}
+                  onChange={(e) => setGlobalEndDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border app-surface text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => applyGlobalPresetMonths(1)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                  !isGlobalCustomPeriod
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'app-surface hover:opacity-85'
+                }`}
+              >
+                Bulan Ini
+              </button>
+              <button
+                type="button"
+                onClick={() => applyGlobalPresetMonths(2)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                  globalStartDate === getMonthStartDate(addMonthsToYm(bulan, -1)) &&
+                  globalEndDate === getMonthEndDate(bulan)
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'app-surface hover:opacity-85'
+                }`}
+              >
+                + 1 Bulan Lalu (2 Bln)
+              </button>
+              <button
+                type="button"
+                onClick={() => applyGlobalPresetMonths(3)}
+                className={`px-2.5 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                  globalStartDate === getMonthStartDate(addMonthsToYm(bulan, -2)) &&
+                  globalEndDate === getMonthEndDate(bulan)
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'app-surface hover:opacity-85'
+                }`}
+              >
+                + 2 Bulan Lalu (3 Bln)
+              </button>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border app-surface-muted w-fit">
               {(['ALL', 'BELUM', 'JANJI', 'LUNAS'] as const).map((st) => (
@@ -272,22 +588,47 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
               <thead>
                 <tr className="border-b border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
                   <th className="py-2.5 pr-3 font-medium">Pelanggan</th>
-                  <th className="py-2.5 px-3 font-medium">Paket &amp; JT</th>
+                  <th className="py-2.5 px-3 font-medium">Paket &amp; Periode</th>
                   <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Nominal</th>
+                  <th className="py-2.5 px-3 font-medium text-right">Nominal Tagihan</th>
                   <th className="py-2.5 pl-3 font-medium text-right">Aksi 1-Klik</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
-                {rows.map(({ pelanggan, trx, statusTagihan }) => {
+                {rows.map((row) => {
+                  const {
+                    pelanggan,
+                    trx,
+                    statusTagihan,
+                    startDate,
+                    endDate,
+                    invoiceBulan,
+                    allMonths,
+                    unpaidMonths,
+                    totalNominal,
+                    hasCustomRange,
+                  } = row;
                   const template = statusTagihan === 'LUNAS' ? tplLunas : tplTagihan;
                   const compiled = compileWaTemplate(
                     template,
                     pelanggan,
-                    bulan,
+                    invoiceBulan,
                     settings,
                     trx,
-                    ownerUid
+                    ownerUid,
+                    statusTagihan === 'BELUM'
+                      ? {
+                          startDate,
+                          endDate,
+                          unpaidMonths,
+                          nominal: totalNominal,
+                        }
+                      : {
+                          bulanLabel: formatInvoicePeriodLabel(allMonths, startDate, endDate, invoiceBulan),
+                          nominal: totalNominal,
+                          startDate,
+                          endDate,
+                        }
                   );
                   const waNum = normalizeWaNumber(pelanggan.No_WA);
                   const waHref = waNum ? `https://wa.me/${waNum}?text=${encodeURIComponent(compiled)}` : '#';
@@ -301,9 +642,19 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                         </div>
                       </td>
                       <td className="py-3 px-3">
-                        <div>{pelanggan.Paket_Internet}</div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
-                          Jatuh Tempo Tgl {pelanggan.Tanggal_Jatuh_Tempo}
+                        <div>
+                          {pelanggan.Paket_Internet}{' '}
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            (JT Tgl {pelanggan.Tanggal_Jatuh_Tempo})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
+                          {formatShortDateId(startDate)} s/d {formatShortDateId(endDate)}
+                          {hasCustomRange && (
+                            <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
+                              · Khusus
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-3">
@@ -314,8 +665,17 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                               : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
-                          {statusTagihan === 'LUNAS' ? `Lunas (${trx?.ID_Transaksi})` : 'Belum Bayar'}
+                          {statusTagihan === 'LUNAS'
+                            ? `Lunas (${trx?.ID_Transaksi || formatBulanLabel(invoiceBulan)})`
+                            : unpaidMonths.length > 1
+                            ? `Belum Bayar (${unpaidMonths.length} bulan)`
+                            : 'Belum Bayar'}
                         </span>
+                        {statusTagihan === 'BELUM' && unpaidMonths.length > 1 && (
+                          <div className="text-[11px] text-amber-600/90 dark:text-amber-400/90 mt-0.5">
+                            {unpaidMonths.map((ym) => formatBulanLabel(ym)).join(', ')}
+                          </div>
+                        )}
                         {statusTagihan === 'BELUM' && pelanggan.Janji_Bayar && (
                           <div className="text-[11px] text-sky-600 dark:text-sky-400 mt-0.5">
                             Janji bayar: {formatShortDateId(pelanggan.Janji_Bayar)}
@@ -324,10 +684,28 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
-                        {formatRupiah(trx ? trx.Nominal_Bayar : pelanggan.Harga_Langganan)}
+                        <div>{formatRupiah(totalNominal)}</div>
+                        {statusTagihan === 'BELUM' && unpaidMonths.length > 1 && (
+                          <div className="text-[10px] font-normal text-[var(--text-muted)]">
+                            {unpaidMonths.length} × {formatRupiah(pelanggan.Harga_Langganan)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 pl-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openRangeModal(pelanggan)}
+                            title="Atur Tanggal Tagihan & Cek Tunggakan sebelum kirim WA"
+                            className={`p-2 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer ${
+                              hasCustomRange || unpaidMonths.length > 1
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : ''
+                            }`}
+                          >
+                            <CalendarRange className="w-3.5 h-3.5" />
+                          </button>
+
                           {statusTagihan === 'BELUM' && canManageJanji && (
                             <button
                               type="button"
@@ -340,9 +718,10 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                               <CalendarClock className="w-3.5 h-3.5" />
                             </button>
                           )}
+
                           <button
                             type="button"
-                            onClick={() => handleCopyInvoiceLink(pelanggan, trx)}
+                            onClick={() => handleCopyInvoiceLink(row)}
                             title="Salin Link Invoice Online"
                             className="p-2 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer"
                           >
@@ -356,14 +735,12 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await syncPublicInvoiceSnapshot(
-                                ownerUid,
-                                pelanggan,
-                                bulan,
-                                trx,
-                                settings
-                              ).catch(() => {});
-                              onOpenPublicInvoice(pelanggan.ID_Pelanggan, bulan, trx?.ID_Transaksi);
+                              await syncRowInvoiceSnapshot(row).catch(() => {});
+                              onOpenPublicInvoice(
+                                pelanggan.ID_Pelanggan,
+                                invoiceBulan,
+                                trx?.ID_Transaksi
+                              );
                             }}
                             title="Buka Invoice Online"
                             className="p-2 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer"
@@ -376,13 +753,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={() => {
-                              void syncPublicInvoiceSnapshot(
-                                ownerUid,
-                                pelanggan,
-                                bulan,
-                                trx,
-                                settings
-                              ).catch(() => {});
+                              void syncRowInvoiceSnapshot(row).catch(() => {});
                             }}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white transition-colors ${
                               statusTagihan === 'LUNAS'
@@ -495,6 +866,271 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     ownerUid
                   )}
                 </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Atur Tanggal Tagihan & Akumulasi Tunggakan Per Pelanggan */}
+      {rangeModalCustomer && modalRangePreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-xl border app-surface overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
+              <div className="flex items-center gap-2">
+                <CalendarRange className="w-4 h-4 text-emerald-500" />
+                <h3 className="text-sm font-bold">Atur Tanggal Tagihan &amp; Tunggakan</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRangeModalCustomer(null)}
+                className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+                aria-label="Tutup modal tanggal tagihan"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs overflow-y-auto">
+              <div className="p-3 rounded-lg border app-surface-muted flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-sm">{rangeModalCustomer.Nama}</div>
+                  <div className="text-[var(--text-muted)]">
+                    {rangeModalCustomer.ID_Pelanggan} · {rangeModalCustomer.Paket_Internet}
+                  </div>
+                </div>
+                <div className="text-right font-mono">
+                  <div className="font-bold">{formatRupiah(rangeModalCustomer.Harga_Langganan)}</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">per bulan</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">Dari Tanggal</label>
+                  <input
+                    type="date"
+                    value={modalStartDate}
+                    onChange={(e) => {
+                      setModalStartDate(e.target.value);
+                      setModalSelectedMonths(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Sampai Tanggal</label>
+                  <input
+                    type="date"
+                    value={modalEndDate}
+                    onChange={(e) => {
+                      setModalEndDate(e.target.value);
+                      setModalSelectedMonths(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[1, 2, 3, 6].map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => {
+                      setModalStartDate(getMonthStartDate(addMonthsToYm(bulan, -(cnt - 1))));
+                      setModalEndDate(getMonthEndDate(bulan));
+                      setModalSelectedMonths(null);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border app-surface-muted font-medium hover:opacity-85 cursor-pointer"
+                  >
+                    {cnt === 1 ? 'Bulan Ini (1 Bln)' : `${cnt} Bulan Terakhir`}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="font-semibold text-[var(--text-secondary)]">
+                  Rincian Bulan dalam Rentang ({modalRangePreview.allMonths.length} bulan):
+                </div>
+                <div className="rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)] max-h-40 overflow-y-auto">
+                  {modalRangePreview.allMonths.map((ym) => {
+                    const paidTrx = modalRangePreview.custPayMap.get(ym);
+                    const checked =
+                      !paidTrx && modalRangePreview.effectiveUnpaid.includes(ym);
+                    return (
+                      <label
+                        key={ym}
+                        className={`flex items-center justify-between px-3 py-2 ${
+                          paidTrx ? 'opacity-65' : 'cursor-pointer hover:bg-[var(--bg-surface-muted)]/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            disabled={Boolean(paidTrx)}
+                            checked={checked}
+                            onChange={(e) => {
+                              const currentSet = new Set(modalRangePreview.effectiveUnpaid);
+                              if (e.target.checked) {
+                                currentSet.add(ym);
+                              } else {
+                                currentSet.delete(ym);
+                              }
+                              setModalSelectedMonths(
+                                modalRangePreview.unpaidInRange.filter((m) => currentSet.has(m))
+                              );
+                            }}
+                            className="accent-emerald-600"
+                          />
+                          <span className="font-medium">{formatBulanLabel(ym)}</span>
+                        </div>
+                        <span
+                          className={`font-mono ${
+                            paidTrx
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400 font-semibold'
+                          }`}
+                        >
+                          {paidTrx
+                            ? `Sudah Lunas (${paidTrx.ID_Transaksi})`
+                            : `Belum Bayar · ${formatRupiah(rangeModalCustomer.Harga_Langganan)}`}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between">
+                <div>
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                    Total Masuk ke WhatsApp &amp; Link Online
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                    {formatShortDateId(modalRangePreview.startDate)} s/d{' '}
+                    {formatShortDateId(modalRangePreview.endDate)} ·{' '}
+                    {modalRangePreview.effectiveUnpaid.length > 0
+                      ? `${modalRangePreview.effectiveUnpaid.length} bulan belum bayar`
+                      : 'Semua lunas'}
+                  </div>
+                </div>
+                <div className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {formatRupiah(modalRangePreview.totalNominal)}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-semibold mb-1 text-[var(--text-secondary)]">
+                  Preview Pesan WhatsApp:
+                </div>
+                <pre className="whitespace-pre-wrap p-3 rounded-lg border app-surface-muted text-[11px] font-sans leading-relaxed max-h-36 overflow-y-auto">
+                  {modalRangePreview.waText}
+                </pre>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+              <div className="flex items-center gap-2">
+                {customRangeMap[rangeModalCustomer.ID_Pelanggan] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomRangeMap((prev) => {
+                        const next = { ...prev };
+                        delete next[rangeModalCustomer.ID_Pelanggan];
+                        return next;
+                      });
+                      setModalStartDate(globalStartDate);
+                      setModalEndDate(globalEndDate);
+                      setModalSelectedMonths(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border app-surface-muted font-medium hover:opacity-85 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyRangeModalToCustomer();
+                    void syncPublicInvoiceSnapshot(
+                      ownerUid,
+                      rangeModalCustomer,
+                      modalRangePreview.invoiceBulan,
+                      modalRangePreview.trx,
+                      settings,
+                      modalRangePreview.effectiveUnpaid.length > 0
+                        ? {
+                            startDate: modalRangePreview.startDate,
+                            endDate: modalRangePreview.endDate,
+                            months: modalRangePreview.effectiveUnpaid,
+                            totalNominal: modalRangePreview.totalNominal,
+                            unitHarga: rangeModalCustomer.Harga_Langganan,
+                          }
+                        : undefined
+                    ).catch(() => {});
+                    navigator.clipboard.writeText(modalRangePreview.invoiceUrl).then(() => {
+                      setModalCopied(true);
+                      setTimeout(() => setModalCopied(false), 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                >
+                  {modalCopied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{modalCopied ? 'Link Disalin' : 'Salin Link'}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyRangeModalToCustomer();
+                    setRangeModalCustomer(null);
+                  }}
+                  className="px-3.5 py-2 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                >
+                  Simpan Periode
+                </button>
+                {normalizeWaNumber(rangeModalCustomer.No_WA) && (
+                  <a
+                    href={`https://wa.me/${normalizeWaNumber(
+                      rangeModalCustomer.No_WA
+                    )}?text=${encodeURIComponent(modalRangePreview.waText)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      applyRangeModalToCustomer();
+                      void syncPublicInvoiceSnapshot(
+                        ownerUid,
+                        rangeModalCustomer,
+                        modalRangePreview.invoiceBulan,
+                        modalRangePreview.trx,
+                        settings,
+                        modalRangePreview.effectiveUnpaid.length > 0
+                          ? {
+                              startDate: modalRangePreview.startDate,
+                              endDate: modalRangePreview.endDate,
+                              months: modalRangePreview.effectiveUnpaid,
+                              totalNominal: modalRangePreview.totalNominal,
+                              unitHarga: rangeModalCustomer.Harga_Langganan,
+                            }
+                          : undefined
+                      ).catch(() => {});
+                      setRangeModalCustomer(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Kirim WA</span>
+                  </a>
+                )}
               </div>
             </div>
           </div>

@@ -77,6 +77,69 @@ export function getTodayDate(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getMonthStartDate(ym: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return `${getCurrentMonth()}-01`;
+  return `${ym}-01`;
+}
+
+export function getMonthEndDate(ym: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) {
+    const cur = getCurrentMonth();
+    const [cy, cm] = cur.split('-').map(Number);
+    const last = new Date(cy, cm, 0).getDate();
+    return `${cur}-${String(last).padStart(2, '0')}`;
+  }
+  const [year, month] = ym.split('-').map(Number);
+  const lastDay = new Date(year, month, 0).getDate();
+  return `${ym}-${String(lastDay).padStart(2, '0')}`;
+}
+
+export function getMonthsBetweenDates(startDate: string, endDate: string, maxMonths = 12): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    return [];
+  }
+  const startYm = startDate.slice(0, 7);
+  const endYm = endDate.slice(0, 7);
+  const [fromYm, toYm] = startYm <= endYm ? [startYm, endYm] : [endYm, startYm];
+  const [sy, sm] = fromYm.split('-').map(Number);
+  const [ey, em] = toYm.split('-').map(Number);
+  const totalDiff = (ey - sy) * 12 + (em - sm) + 1;
+  const count = Math.min(maxMonths, Math.max(1, totalDiff));
+  return getMonthRange(fromYm, count);
+}
+
+export function formatInvoicePeriodLabel(
+  months: string[],
+  startDate?: string,
+  endDate?: string,
+  fallbackBulan?: string
+): string {
+  const validMonths = months.filter((m) => /^\d{4}-\d{2}$/.test(m));
+  const hasRangeDates =
+    Boolean(startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) &&
+    Boolean(endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate));
+  const dateRangeText = hasRangeDates
+    ? `${formatShortDateId(startDate)} s/d ${formatShortDateId(endDate)}`
+    : '';
+
+  if (validMonths.length > 1) {
+    const monthNames = validMonths.map((m) => formatBulanLabel(m)).join(', ');
+    return dateRangeText
+      ? `${monthNames} (${validMonths.length} bulan: ${dateRangeText})`
+      : `${monthNames} (${validMonths.length} bulan)`;
+  }
+
+  const singleMonth = validMonths[0] || fallbackBulan || getCurrentMonth();
+  const baseLabel = formatBulanLabel(singleMonth);
+  if (
+    hasRangeDates &&
+    (startDate !== getMonthStartDate(singleMonth) || endDate !== getMonthEndDate(singleMonth))
+  ) {
+    return `${baseLabel} (${dateRangeText})`;
+  }
+  return baseLabel;
+}
+
 export function parseBankList(jsonStr: string | undefined): BankAccount[] {
   if (!jsonStr) return [];
   try {
@@ -163,7 +226,14 @@ export function compileWaTemplate(
   settings: Partial<SettingsMap>,
   pembayaran?: Pembayaran | null,
   workspaceUid?: string,
-  overrides?: { bulanLabel?: string; nominal?: number; trxText?: string }
+  overrides?: {
+    bulanLabel?: string;
+    nominal?: number;
+    trxText?: string;
+    startDate?: string;
+    endDate?: string;
+    unpaidMonths?: string[];
+  }
 ): string {
   const banks = parseBankList(settings.DAFTAR_BANK);
   const bankLines = banks.map((b) => `${b.bank}: ${b.noRek} a.n ${b.atasNama}`).join('\n');
@@ -181,7 +251,22 @@ export function compileWaTemplate(
       : pembayaran
       ? pembayaran.Nominal_Bayar
       : pelanggan.Harga_Langganan;
-  const bulanText = overrides?.bulanLabel || formatBulanLabel(bulan);
+  const computedPeriodLabel =
+    overrides?.unpaidMonths && overrides.unpaidMonths.length > 0
+      ? formatInvoicePeriodLabel(
+          overrides.unpaidMonths,
+          overrides.startDate,
+          overrides.endDate,
+          bulan
+        )
+      : overrides?.startDate && overrides?.endDate
+      ? formatInvoicePeriodLabel([bulan], overrides.startDate, overrides.endDate, bulan)
+      : formatBulanLabel(bulan);
+  const bulanText = overrides?.bulanLabel || computedPeriodLabel;
+  const dateRangeOnly =
+    overrides?.startDate && overrides?.endDate
+      ? `${formatShortDateId(overrides.startDate)} s/d ${formatShortDateId(overrides.endDate)}`
+      : formatBulanLabel(bulan);
   const trxText = overrides?.trxText || pembayaran?.ID_Transaksi || '-';
 
   return (template || '')
@@ -189,6 +274,7 @@ export function compileWaTemplate(
     .replace(/\{alamat\}/gi, pelanggan.Alamat)
     .replace(/\{wa\}/gi, pelanggan.No_WA)
     .replace(/\{bulan\}/gi, bulanText)
+    .replace(/\{periode_tanggal\}/gi, dateRangeOnly)
     .replace(/\{paket\}/gi, pelanggan.Paket_Internet)
     .replace(/\{nominal\}/gi, formatRupiah(nominal))
     .replace(/\{jatuh_tempo\}/gi, `Tanggal ${pelanggan.Tanggal_Jatuh_Tempo}`)

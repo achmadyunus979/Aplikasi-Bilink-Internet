@@ -4,7 +4,12 @@ import {
   getPublicInvoiceByIdFromFirestore,
   getPublicInvoiceFromFirestore,
 } from '../services/firestoreService.ts';
-import { formatBulanLabel, formatRupiah, normalizeWaNumber } from '../utils/format.ts';
+import {
+  formatBulanLabel,
+  formatRupiah,
+  formatShortDateId,
+  normalizeWaNumber,
+} from '../utils/format.ts';
 import type { PublicInvoiceData } from '../types.ts';
 
 interface PublicInvoiceViewProps {
@@ -100,10 +105,24 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
 
   const isPaid = data.status === 'LUNAS';
   const nominal = data.pembayaran ? data.pembayaran.Nominal_Bayar : data.pelanggan.Harga_Langganan;
+  const periodeTagihan = !isPaid ? data.periodeTagihan : undefined;
+  const periodMonths =
+    periodeTagihan && periodeTagihan.months.length > 0 ? periodeTagihan.months : [data.bulan];
+  const hasDateRange =
+    Boolean(periodeTagihan?.startDate) && Boolean(periodeTagihan?.endDate);
+  const periodHeaderText = hasDateRange
+    ? `${formatShortDateId(periodeTagihan!.startDate)} – ${formatShortDateId(periodeTagihan!.endDate)}`
+    : `Periode ${formatBulanLabel(data.bulan)}`;
   const csWa = normalizeWaNumber(data.isp.kontak);
+  const waConfirmPeriod =
+    periodMonths.length > 1
+      ? `${periodMonths.map((m) => formatBulanLabel(m)).join(', ')}${hasDateRange ? ` (${periodHeaderText})` : ''}`
+      : hasDateRange
+      ? `${formatBulanLabel(data.bulan)} (${periodHeaderText})`
+      : formatBulanLabel(data.bulan);
   const waConfirmText = isPaid
     ? `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) mengonfirmasi invoice lunas periode ${formatBulanLabel(data.bulan)} (${data.pembayaran?.ID_Transaksi}).`
-    : `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) ingin konfirmasi pembayaran tagihan internet periode ${formatBulanLabel(data.bulan)} sebesar ${formatRupiah(nominal)}.`;
+    : `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) ingin konfirmasi pembayaran tagihan internet periode ${waConfirmPeriod} sebesar ${formatRupiah(nominal)}.`;
   const waHref = csWa ? `https://wa.me/${csWa}?text=${encodeURIComponent(waConfirmText)}` : '#';
 
   return (
@@ -151,8 +170,13 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                 )}
               </div>
               <div className="text-xs text-[var(--text-muted)] font-mono mt-0.5">
-                Periode {formatBulanLabel(data.bulan)}
+                {periodHeaderText}
               </div>
+              {periodMonths.length > 1 && (
+                <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
+                  Akumulasi {periodMonths.length} bulan belum terbayar
+                </div>
+              )}
             </div>
           </div>
 
@@ -169,10 +193,18 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
               </div>
 
               <div className="space-y-1 sm:text-right">
-                <div className="text-xs text-[var(--text-muted)]">Jatuh Tempo</div>
+                <div className="text-xs text-[var(--text-muted)]">
+                  {hasDateRange ? 'Rentang Periode & Jatuh Tempo' : 'Jatuh Tempo'}
+                </div>
                 <div className="text-sm font-semibold">
                   Tanggal {data.pelanggan.Tanggal_Jatuh_Tempo} ({formatBulanLabel(data.bulan)})
                 </div>
+                {hasDateRange && (
+                  <div className="text-xs font-mono text-[var(--text-secondary)]">
+                    {formatShortDateId(periodeTagihan!.startDate)} s/d{' '}
+                    {formatShortDateId(periodeTagihan!.endDate)}
+                  </div>
+                )}
                 {data.pembayaran && (
                   <div className="text-xs font-mono text-[var(--text-secondary)] pt-1">
                     No. TRX: {data.pembayaran.ID_Transaksi}
@@ -184,20 +216,44 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
             </div>
 
             {/* Line Items Table */}
-            <div className="border-t border-b border-[var(--border-hairline)] py-4">
+            <div className="border-t border-b border-[var(--border-hairline)] py-4 space-y-1">
               <div className="flex items-center justify-between text-xs text-[var(--text-muted)] pb-2">
                 <span>Deskripsi Layanan</span>
                 <span>Total</span>
               </div>
-              <div className="flex items-center justify-between py-2">
-                <div>
-                  <div className="text-sm font-semibold">Layanan Internet {data.pelanggan.Paket_Internet}</div>
-                  <div className="text-xs text-[var(--text-muted)]">
-                    Langganan bulanan periode {formatBulanLabel(data.bulan)}
+              {periodMonths.length > 1 && periodeTagihan ? (
+                periodMonths.map((ym) => (
+                  <div key={ym} className="flex items-center justify-between py-1.5">
+                    <div>
+                      <div className="text-sm font-semibold">
+                        Layanan Internet {data.pelanggan.Paket_Internet}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Tagihan belum bayar periode {formatBulanLabel(ym)}
+                      </div>
+                    </div>
+                    <div className="text-sm font-bold font-mono tabular-nums">
+                      {formatRupiah(periodeTagihan.unitHarga)}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="flex items-center justify-between py-2">
+                  <div>
+                    <div className="text-sm font-semibold">
+                      Layanan Internet {data.pelanggan.Paket_Internet}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      {hasDateRange
+                        ? `Periode ${formatShortDateId(periodeTagihan!.startDate)} s/d ${formatShortDateId(periodeTagihan!.endDate)}`
+                        : `Langganan bulanan periode ${formatBulanLabel(data.bulan)}`}
+                    </div>
+                  </div>
+                  <div className="text-base font-bold font-mono tabular-nums">
+                    {formatRupiah(nominal)}
                   </div>
                 </div>
-                <div className="text-base font-bold font-mono tabular-nums">{formatRupiah(nominal)}</div>
-              </div>
+              )}
             </div>
 
             {/* Total Row */}
