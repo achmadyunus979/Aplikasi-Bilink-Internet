@@ -9,11 +9,13 @@ import {
   EyeOff,
   ArrowRight,
   Cloud,
+  Copy,
+  ExternalLink,
   RefreshCw,
   Users,
   KeyRound,
 } from 'lucide-react';
-import { auth, googleProvider } from '../firebase.ts';
+import { activeFirebaseProjectId, auth, googleProvider } from '../firebase.ts';
 import {
   createFirstAdminStaff,
   loginWithCustomUsername,
@@ -73,6 +75,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [refreshingWs, setRefreshingWs] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockSeconds, setLockSeconds] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
@@ -92,11 +96,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const handleGoogleConnect = async () => {
     setErrorMsg('');
+    setUnauthorizedDomain('');
+    setCopiedDomain(false);
     setGoogleLoading(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setErrorMsg((err as Error).message || 'Gagal menghubungkan akun Google.');
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = (err as Error).message || 'Gagal menghubungkan akun Google.';
+      if (code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(rawMsg)) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setUnauthorizedDomain(host);
+        setErrorMsg(
+          `Domain "${host}" belum diizinkan di Firebase Authentication untuk project ${activeFirebaseProjectId}.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMsg(
+          'Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.'
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setErrorMsg('Login Google dibatalkan sebelum selesai. Silakan klik tombol di bawah untuk mencoba lagi.');
+      } else {
+        setErrorMsg(rawMsg);
+      }
     } finally {
       setGoogleLoading(false);
     }
@@ -276,8 +298,44 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
 
               {errorMsg && (
-                <div className="p-3.5 rounded-lg border border-red-500/40 bg-red-500/10 text-sm text-red-500">
-                  {errorMsg}
+                <div className="p-3.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs sm:text-sm text-red-500 space-y-2.5">
+                  <div>{errorMsg}</div>
+                  {unauthorizedDomain && (
+                    <div className="pt-2 border-t border-red-500/25 space-y-2 text-xs text-[var(--text-secondary)]">
+                      <p className="leading-relaxed">
+                        <strong>Cara mengatasi di Vercel:</strong> Tambahkan domain ini ke{' '}
+                        <strong>Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains</strong>:
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="px-2 py-1 rounded border app-surface font-mono text-[11px] text-[var(--text-primary)]">
+                          {unauthorizedDomain}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(unauthorizedDomain);
+                            setCopiedDomain(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border app-surface text-[11px] font-semibold hover:opacity-85 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedDomain ? 'Tersalin' : 'Salin Domain'}</span>
+                        </button>
+                        <a
+                          href={`https://console.firebase.google.com/project/${activeFirebaseProjectId}/authentication/settings`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Buka Firebase Console</span>
+                        </a>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                        Jika project bawaan AI Studio tidak muncul atau tidak bisa diedit di Firebase Console akun Anda, buat project Firebase gratis milik Anda sendiri lalu isi variabel <code className="font-mono">VITE_FIREBASE_*</code> &amp; <code className="font-mono">FIREBASE_PROJECT_ID</code> di Vercel Environment Variables.
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 

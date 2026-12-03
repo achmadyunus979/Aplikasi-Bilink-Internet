@@ -152,8 +152,10 @@ let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } = 
 };
 
 function getFirebaseProjectId(): string {
-  if (process.env.FIREBASE_PROJECT_ID?.trim()) {
-    return process.env.FIREBASE_PROJECT_ID.trim();
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim();
+  if (envProjectId) {
+    return envProjectId;
   }
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
