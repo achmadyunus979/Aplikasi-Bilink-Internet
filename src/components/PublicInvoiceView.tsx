@@ -108,18 +108,19 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
   const periodeTagihan = !isPaid ? data.periodeTagihan : undefined;
   const periodMonths =
     periodeTagihan && periodeTagihan.months.length > 0 ? periodeTagihan.months : [data.bulan];
+  const displayBulan = periodMonths[periodMonths.length - 1] || data.bulan;
   const hasDateRange =
     Boolean(periodeTagihan?.startDate) && Boolean(periodeTagihan?.endDate);
   const periodHeaderText = hasDateRange
     ? `${formatShortDateId(periodeTagihan!.startDate)} – ${formatShortDateId(periodeTagihan!.endDate)}`
-    : `Periode ${formatBulanLabel(data.bulan)}`;
+    : `Periode ${formatBulanLabel(displayBulan)}`;
   const csWa = normalizeWaNumber(data.isp.kontak);
   const waConfirmPeriod =
     periodMonths.length > 1
       ? `${periodMonths.map((m) => formatBulanLabel(m)).join(', ')}${hasDateRange ? ` (${periodHeaderText})` : ''}`
       : hasDateRange
-      ? `${formatBulanLabel(data.bulan)} (${periodHeaderText})`
-      : formatBulanLabel(data.bulan);
+      ? `${formatBulanLabel(displayBulan)} (${periodHeaderText})`
+      : formatBulanLabel(displayBulan);
   const waConfirmText = isPaid
     ? `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) mengonfirmasi invoice lunas periode ${formatBulanLabel(data.bulan)} (${data.pembayaran?.ID_Transaksi}).`
     : `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) ingin konfirmasi pembayaran tagihan internet periode ${waConfirmPeriod} sebesar ${formatRupiah(nominal)}.`;
@@ -197,7 +198,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                   {hasDateRange ? 'Rentang Periode & Jatuh Tempo' : 'Jatuh Tempo'}
                 </div>
                 <div className="text-sm font-semibold">
-                  Tanggal {data.pelanggan.Tanggal_Jatuh_Tempo} ({formatBulanLabel(data.bulan)})
+                  Tanggal {data.pelanggan.Tanggal_Jatuh_Tempo} ({formatBulanLabel(displayBulan)})
                 </div>
                 {hasDateRange && (
                   <div className="text-xs font-mono text-[var(--text-secondary)]">
@@ -246,7 +247,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                     <div className="text-xs text-[var(--text-muted)]">
                       {hasDateRange
                         ? `Periode ${formatShortDateId(periodeTagihan!.startDate)} s/d ${formatShortDateId(periodeTagihan!.endDate)}`
-                        : `Langganan bulanan periode ${formatBulanLabel(data.bulan)}`}
+                        : `Langganan bulanan periode ${formatBulanLabel(displayBulan)}`}
                     </div>
                   </div>
                   <div className="text-base font-bold font-mono tabular-nums">

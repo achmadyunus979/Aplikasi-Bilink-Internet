@@ -16,6 +16,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   buildShortInvoiceCode,
+  clampDateRangeToMonths,
   getMonthEndDate,
   getMonthRange,
   getMonthStartDate,
@@ -1241,14 +1242,18 @@ export async function syncPublicInvoiceSnapshot(
   const path = `publicInvoices/${shortId}`;
 
   const validMonths = (billingPeriod?.months || []).filter((m) => /^\d{4}-\d{2}$/.test(m));
+  const monthsList = validMonths.length > 0 ? validMonths : [bulan];
+  const rawSDate = billingPeriod?.startDate || getMonthStartDate(monthsList[0]);
+  const rawEDate = billingPeriod?.endDate || getMonthEndDate(monthsList[monthsList.length - 1]);
+  const clampedDates = clampDateRangeToMonths(rawSDate, rawEDate, monthsList);
+
   const hasRangeOverride =
     !pembayaran &&
     Boolean(
       billingPeriod &&
-        (validMonths.length > 1 ||
-          (billingPeriod.startDate && billingPeriod.endDate &&
-            (billingPeriod.startDate !== getMonthStartDate(bulan) ||
-              billingPeriod.endDate !== getMonthEndDate(bulan))))
+        (monthsList.length > 1 ||
+          clampedDates.startDate !== getMonthStartDate(bulan) ||
+          clampedDates.endDate !== getMonthEndDate(bulan))
     );
 
   const unitHarga = Math.max(
@@ -1266,10 +1271,7 @@ export async function syncPublicInvoiceSnapshot(
   let encodedMonths = cleanStr(pembayaran?.Metode_Bayar || '', 32);
 
   if (hasRangeOverride) {
-    const monthsList = validMonths.length > 0 ? validMonths : [bulan];
-    const sDate = billingPeriod?.startDate || getMonthStartDate(monthsList[0]);
-    const eDate = billingPeriod?.endDate || getMonthEndDate(monthsList[monthsList.length - 1]);
-    encodedRangeTx = `RNG:${sDate}..${eDate}`.slice(0, 64);
+    encodedRangeTx = `RNG:${clampedDates.startDate}..${clampedDates.endDate}`.slice(0, 64);
     encodedUnitPay = `UNIT:${unitHarga}`.slice(0, 16);
     const joined = monthsList.join(',');
     encodedMonths =
@@ -1739,9 +1741,10 @@ export async function getPublicInvoiceByIdFromFirestore(
       if (months.length === 0 && /^\d{4}-\d{2}$/.test(String(d.bulan || ''))) {
         months = [String(d.bulan)];
       }
+      const clampedDecoded = clampDateRangeToMonths(sDate, eDate, months);
       periodeTagihan = {
-        startDate: sDate,
-        endDate: eDate,
+        startDate: clampedDecoded.startDate,
+        endDate: clampedDecoded.endDate,
         months,
         unitHarga: Number.isFinite(parsedUnit) && parsedUnit >= 0 ? parsedUnit : Number(d.nominal) || 0,
       };

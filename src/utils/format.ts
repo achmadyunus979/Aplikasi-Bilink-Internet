@@ -108,6 +108,30 @@ export function getMonthsBetweenDates(startDate: string, endDate: string, maxMon
   return getMonthRange(fromYm, count);
 }
 
+export function clampDateRangeToMonths(
+  startDate: string,
+  endDate: string,
+  targetMonths: string[]
+): { startDate: string; endDate: string } {
+  const validMonths = targetMonths.filter((m) => /^\d{4}-\d{2}$/.test(m)).sort();
+  if (validMonths.length === 0) return { startDate, endDate };
+
+  const minBound = getMonthStartDate(validMonths[0]);
+  const maxBound = getMonthEndDate(validMonths[validMonths.length - 1]);
+
+  let nextStart = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : minBound;
+  let nextEnd = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : maxBound;
+
+  if (nextStart < minBound) nextStart = minBound;
+  if (nextEnd > maxBound) nextEnd = maxBound;
+  if (nextStart > nextEnd) {
+    nextStart = minBound;
+    nextEnd = maxBound;
+  }
+
+  return { startDate: nextStart, endDate: nextEnd };
+}
+
 export function formatInvoicePeriodLabel(
   months: string[],
   startDate?: string,
@@ -251,21 +275,29 @@ export function compileWaTemplate(
       : pembayaran
       ? pembayaran.Nominal_Bayar
       : pelanggan.Harga_Langganan;
+  const clampedOverrides =
+    overrides?.unpaidMonths &&
+    overrides.unpaidMonths.length > 0 &&
+    overrides.startDate &&
+    overrides.endDate
+      ? clampDateRangeToMonths(overrides.startDate, overrides.endDate, overrides.unpaidMonths)
+      : { startDate: overrides?.startDate, endDate: overrides?.endDate };
+
   const computedPeriodLabel =
     overrides?.unpaidMonths && overrides.unpaidMonths.length > 0
       ? formatInvoicePeriodLabel(
           overrides.unpaidMonths,
-          overrides.startDate,
-          overrides.endDate,
+          clampedOverrides.startDate,
+          clampedOverrides.endDate,
           bulan
         )
-      : overrides?.startDate && overrides?.endDate
-      ? formatInvoicePeriodLabel([bulan], overrides.startDate, overrides.endDate, bulan)
+      : clampedOverrides.startDate && clampedOverrides.endDate
+      ? formatInvoicePeriodLabel([bulan], clampedOverrides.startDate, clampedOverrides.endDate, bulan)
       : formatBulanLabel(bulan);
   const bulanText = overrides?.bulanLabel || computedPeriodLabel;
   const dateRangeOnly =
-    overrides?.startDate && overrides?.endDate
-      ? `${formatShortDateId(overrides.startDate)} s/d ${formatShortDateId(overrides.endDate)}`
+    clampedOverrides.startDate && clampedOverrides.endDate
+      ? `${formatShortDateId(clampedOverrides.startDate)} s/d ${formatShortDateId(clampedOverrides.endDate)}`
       : formatBulanLabel(bulan);
   const trxText = overrides?.trxText || pembayaran?.ID_Transaksi || '-';
 

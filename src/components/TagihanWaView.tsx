@@ -19,6 +19,7 @@ import {
 import {
   addMonthsToYm,
   buildPublicInvoiceUrl,
+  clampDateRangeToMonths,
   compileWaTemplate,
   formatBulanLabel,
   formatInvoicePeriodLabel,
@@ -153,12 +154,12 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       .map((c) => {
         const custPayMap = customerPayByMonthMap.get(c.ID_Pelanggan) || new Map<string, Pembayaran>();
         const customCfg = customRangeMap[c.ID_Pelanggan];
-        const [startDate, endDate] = normalizeDatePair(
+        const [rawStartDate, rawEndDate] = normalizeDatePair(
           customCfg?.startDate || globalStartDate,
           customCfg?.endDate || globalEndDate,
           bulan
         );
-        const monthsInRange = getMonthsBetweenDates(startDate, endDate);
+        const monthsInRange = getMonthsBetweenDates(rawStartDate, rawEndDate);
         const allMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
         const allUnpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
 
@@ -174,15 +175,25 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
             ? allUnpaidInRange
             : unpaidMonths;
 
-        const invoiceBulan = allMonths[allMonths.length - 1] || bulan;
-        const paidInRange = allMonths
+        const paidMonthsInRange = allMonths.filter((ym) => custPayMap.has(ym));
+        const paidInRange = paidMonthsInRange
           .map((ym) => custPayMap.get(ym))
           .filter((item): item is Pembayaran => Boolean(item));
+        const statusTagihan = effectiveUnpaidMonths.length === 0 ? ('LUNAS' as const) : ('BELUM' as const);
+        const clampedPeriod =
+          statusTagihan === 'BELUM'
+            ? clampDateRangeToMonths(rawStartDate, rawEndDate, effectiveUnpaidMonths)
+            : { startDate: rawStartDate, endDate: rawEndDate };
+        const startDate = clampedPeriod.startDate;
+        const endDate = clampedPeriod.endDate;
+        const invoiceBulan =
+          statusTagihan === 'BELUM'
+            ? effectiveUnpaidMonths[effectiveUnpaidMonths.length - 1] || bulan
+            : allMonths[allMonths.length - 1] || bulan;
         const trx =
           effectiveUnpaidMonths.length === 0
             ? custPayMap.get(invoiceBulan) || paidInRange[paidInRange.length - 1] || null
             : null;
-        const statusTagihan = effectiveUnpaidMonths.length === 0 ? ('LUNAS' as const) : ('BELUM' as const);
         const totalNominal =
           statusTagihan === 'LUNAS'
             ? paidInRange.reduce((acc, item) => acc + Number(item.Nominal_Bayar || 0), 0) ||
@@ -197,6 +208,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
           endDate,
           invoiceBulan,
           allMonths,
+          paidMonthsInRange,
           unpaidMonths: effectiveUnpaidMonths,
           totalNominal,
           hasCustomRange: Boolean(customCfg),
@@ -278,7 +290,16 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       modalSelectedMonths && modalSelectedMonths.length === 0 && unpaidInRange.length > 0
         ? []
         : activeUnpaid;
-    const invoiceBulan = allMonths[allMonths.length - 1] || bulan;
+    const clampedModalPeriod =
+      effectiveUnpaid.length > 0
+        ? clampDateRangeToMonths(sDate, eDate, effectiveUnpaid)
+        : { startDate: sDate, endDate: eDate };
+    const effectiveStartDate = clampedModalPeriod.startDate;
+    const effectiveEndDate = clampedModalPeriod.endDate;
+    const invoiceBulan =
+      effectiveUnpaid.length > 0
+        ? effectiveUnpaid[effectiveUnpaid.length - 1] || bulan
+        : allMonths[allMonths.length - 1] || bulan;
     const paidInRange = allMonths
       .map((ym) => custPayMap.get(ym))
       .filter((item): item is Pembayaran => Boolean(item));
@@ -301,8 +322,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       ownerUid,
       effectiveUnpaid.length > 0
         ? {
-            startDate: sDate,
-            endDate: eDate,
+            startDate: effectiveStartDate,
+            endDate: effectiveEndDate,
             unpaidMonths: effectiveUnpaid,
             nominal: totalNominal,
           }
@@ -323,8 +344,10 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     );
 
     return {
-      startDate: sDate,
-      endDate: eDate,
+      rawStartDate: sDate,
+      rawEndDate: eDate,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
       allMonths,
       unpaidInRange,
       effectiveUnpaid,
@@ -353,8 +376,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     setCustomRangeMap((prev) => ({
       ...prev,
       [rangeModalCustomer.ID_Pelanggan]: {
-        startDate: modalRangePreview.startDate,
-        endDate: modalRangePreview.endDate,
+        startDate: modalRangePreview.rawStartDate,
+        endDate: modalRangePreview.rawEndDate,
         selectedUnpaidMonths: modalRangePreview.effectiveUnpaid,
       },
     }));
@@ -604,6 +627,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     endDate,
                     invoiceBulan,
                     allMonths,
+                    paidMonthsInRange,
                     unpaidMonths,
                     totalNominal,
                     hasCustomRange,
@@ -669,11 +693,18 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                             ? `Lunas (${trx?.ID_Transaksi || formatBulanLabel(invoiceBulan)})`
                             : unpaidMonths.length > 1
                             ? `Belum Bayar (${unpaidMonths.length} bulan)`
+                            : allMonths.length > 1
+                            ? `Belum Bayar (${formatBulanLabel(unpaidMonths[0])})`
                             : 'Belum Bayar'}
                         </span>
                         {statusTagihan === 'BELUM' && unpaidMonths.length > 1 && (
                           <div className="text-[11px] text-amber-600/90 dark:text-amber-400/90 mt-0.5">
                             {unpaidMonths.map((ym) => formatBulanLabel(ym)).join(', ')}
+                          </div>
+                        )}
+                        {statusTagihan === 'BELUM' && paidMonthsInRange.length > 0 && (
+                          <div className="text-[11px] text-emerald-600/90 dark:text-emerald-400/90 mt-0.5">
+                            Sudah lunas: {paidMonthsInRange.map((ym) => formatBulanLabel(ym)).join(', ')}
                           </div>
                         )}
                         {statusTagihan === 'BELUM' && pelanggan.Janji_Bayar && (
@@ -1002,7 +1033,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between">
+              <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold text-emerald-700 dark:text-emerald-300">
                     Total Masuk ke WhatsApp &amp; Link Online
@@ -1011,7 +1042,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     {formatShortDateId(modalRangePreview.startDate)} s/d{' '}
                     {formatShortDateId(modalRangePreview.endDate)} ·{' '}
                     {modalRangePreview.effectiveUnpaid.length > 0
-                      ? `${modalRangePreview.effectiveUnpaid.length} bulan belum bayar`
+                      ? modalRangePreview.effectiveUnpaid.map((ym) => formatBulanLabel(ym)).join(', ')
                       : 'Semua lunas'}
                   </div>
                 </div>
