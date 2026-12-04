@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, MessageCircle, Printer, QrCode, Wifi } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  Download,
+  MessageCircle,
+  Printer,
+  QrCode,
+  Wifi,
+  X,
+  ZoomIn,
+} from 'lucide-react';
 import {
   getPublicInvoiceByIdFromFirestore,
   getPublicInvoiceFromFirestore,
@@ -32,6 +42,16 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
   const [data, setData] = useState<PublicInvoiceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [qrisZoomOpen, setQrisZoomOpen] = useState(false);
+
+  useEffect(() => {
+    if (!qrisZoomOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQrisZoomOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [qrisZoomOpen]);
 
   useEffect(() => {
     let active = true;
@@ -279,13 +299,24 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                   <div className="p-4 rounded-lg border app-surface-muted flex flex-col items-center justify-center text-center">
                     {data.isp.qrisImage ? (
                       <>
-                        <img
-                          src={data.isp.qrisImage}
-                          alt="Kode QRIS Pembayaran ISP"
-                          referrerPolicy="no-referrer"
-                          className="w-44 h-44 object-contain rounded bg-white p-1.5"
-                        />
-                        <span className="text-xs text-[var(--text-muted)] mt-2">
+                        <button
+                          type="button"
+                          onClick={() => setQrisZoomOpen(true)}
+                          className="group relative rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-zoom-in"
+                          aria-label="Perbesar gambar QRIS"
+                        >
+                          <img
+                            src={data.isp.qrisImage}
+                            alt="Kode QRIS Pembayaran ISP"
+                            referrerPolicy="no-referrer"
+                            className="w-44 h-44 object-contain rounded bg-white p-1.5 transition-transform duration-150 group-hover:scale-[1.03]"
+                          />
+                          <span className="no-print inline-flex items-center gap-1 mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            <ZoomIn className="w-3.5 h-3.5" />
+                            <span>Klik QRIS untuk memperbesar</span>
+                          </span>
+                        </button>
+                        <span className="text-[11px] text-[var(--text-muted)] mt-1">
                           Scan QRIS via e-wallet atau mobile banking
                         </span>
                       </>
@@ -320,6 +351,68 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
           </div>
         </div>
       </div>
+
+      {qrisZoomOpen && data.isp.qrisImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm no-print"
+          onClick={() => setQrisZoomOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Perbesar Kode QRIS"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border app-surface overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)]">
+              <div className="min-w-0">
+                <div className="text-sm font-bold truncate">QRIS {data.isp.nama}</div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {cleanPeriodText} · {formatRupiah(nominal)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrisZoomOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
+                aria-label="Tutup perbesaran QRIS"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 flex flex-col items-center justify-center bg-slate-950/30">
+              <img
+                src={data.isp.qrisImage}
+                alt="Kode QRIS Pembayaran ISP Diperbesar"
+                referrerPolicy="no-referrer"
+                className="w-full max-w-[360px] max-h-[65vh] object-contain rounded-xl bg-white p-3"
+              />
+              <p className="text-xs text-[var(--text-muted)] text-center mt-3">
+                Scan langsung atau simpan gambar untuk bayar lewat e-wallet / mobile banking
+              </p>
+            </div>
+
+            <div className="px-4 py-3 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
+              <a
+                href={data.isp.qrisImage}
+                download={`QRIS-${data.isp.nama.replace(/\s+/g, '-')}.png`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border app-surface-muted text-xs font-semibold hover:opacity-85"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Simpan QRIS</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setQrisZoomOpen(false)}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
