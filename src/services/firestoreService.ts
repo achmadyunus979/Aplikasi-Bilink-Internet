@@ -56,8 +56,6 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
   ],
   ['QRIS_IMAGE', ''],
   ['QRIS_DISPLAY_ENABLED', 'true'],
-  ['QRIS_DYNAMIC_ENABLED', 'true'],
-  ['QRIS_STATIC_PAYLOAD', ''],
   ['LINK_INVOICE_BASE', ''],
   ['INFO_REKENING', 'Sertakan ID Pelanggan di berita transfer untuk verifikasi instan.'],
   [
@@ -1269,27 +1267,18 @@ export async function syncPublicInvoiceSnapshot(
     ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
     : Math.max(0, Number(pelanggan.Harga_Langganan) || 0);
 
-  const qrisDynamicEnabled = settings.QRIS_DYNAMIC_ENABLED !== 'false';
   let encodedRangeTx = cleanStr(pembayaran?.ID_Transaksi || '', 64);
   let encodedUnitPay = cleanStr(pembayaran?.Tanggal_Bayar || '', 16);
   let encodedMonths = cleanStr(pembayaran?.Metode_Bayar || '', 32);
 
-  if (!pembayaran && hasRangeOverride) {
+  if (hasRangeOverride) {
     encodedRangeTx = `RNG:${clampedDates.startDate}..${clampedDates.endDate}`.slice(0, 64);
     encodedUnitPay = `UNIT:${unitHarga}`.slice(0, 16);
-    const suffix = qrisDynamicEnabled ? '' : '|S';
-    const maxMonthLen = 32 - suffix.length;
     const joined = monthsList.join(',');
-    const compactMonths =
-      joined.length <= maxMonthLen
+    encodedMonths =
+      joined.length <= 32
         ? joined
-        : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(
-            0,
-            maxMonthLen
-          );
-    encodedMonths = `${compactMonths}${suffix}`;
-  } else if (!pembayaran && !qrisDynamicEnabled) {
-    encodedMonths = 'STATIC';
+        : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(0, 32);
   }
 
   const basePayload = {
@@ -1732,32 +1721,23 @@ export async function getPublicInvoiceByIdFromFirestore(
     const d = snap.data();
     let periodeTagihan: PublicInvoiceData['periodeTagihan'];
     const rawTx = String(d.idTransaksi || '');
-    const rawMetode = String(d.metodeBayar || '');
-    const qrisDynamicEnabled =
-      d.statusBayar !== 'LUNAS' && rawMetode !== 'STATIC' && !rawMetode.endsWith('|S');
-    const cleanMonthsRaw =
-      rawMetode === 'STATIC'
-        ? ''
-        : rawMetode.endsWith('|S')
-        ? rawMetode.slice(0, -2)
-        : rawMetode;
-
     if (d.statusBayar !== 'LUNAS' && rawTx.startsWith('RNG:')) {
       const [sDate = '', eDate = ''] = rawTx.slice(4).split('..');
       const rawUnit = String(d.tanggalBayar || '');
       const parsedUnit = rawUnit.startsWith('UNIT:')
         ? Number(rawUnit.slice(5))
         : Number(d.nominal) || 0;
+      const rawMonths = String(d.metodeBayar || '');
       let months: string[] = [];
-      if (cleanMonthsRaw.includes('..')) {
-        const [ymPart, countPart] = cleanMonthsRaw.split('#');
+      if (rawMonths.includes('..')) {
+        const [ymPart, countPart] = rawMonths.split('#');
         const startYm = ymPart.split('..')[0];
         const count = Math.min(12, Math.max(1, Number(countPart) || 1));
         if (/^\d{4}-\d{2}$/.test(startYm)) {
           months = getMonthRange(startYm, count);
         }
-      } else if (cleanMonthsRaw) {
-        months = cleanMonthsRaw
+      } else if (rawMonths) {
+        months = rawMonths
           .split(',')
           .map((m) => m.trim())
           .filter((m) => /^\d{4}-\d{2}$/.test(m));
@@ -1809,7 +1789,6 @@ export async function getPublicInvoiceByIdFromFirestore(
         infoRekening: String(d.infoRekening || ''),
         daftarBank: parseBankList(String(d.daftarBank || '[]')),
         qrisImage: String(d.qrisImage || ''),
-        qrisDynamicEnabled,
         linkInvoiceBase: '',
       },
     };

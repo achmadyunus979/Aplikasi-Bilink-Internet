@@ -73,8 +73,6 @@ export interface SettingsMap {
   DAFTAR_BANK: string;
   QRIS_IMAGE: string;
   QRIS_DISPLAY_ENABLED: string;
-  QRIS_DYNAMIC_ENABLED: string;
-  QRIS_STATIC_PAYLOAD: string;
   LINK_INVOICE_BASE: string;
   INFO_REKENING: string;
   TEMPLATE_TAGIHAN_WA: string;
@@ -135,7 +133,6 @@ export interface PublicInvoiceData {
     infoRekening: string;
     daftarBank: BankAccount[];
     qrisImage: string;
-    qrisDynamicEnabled?: boolean;
     linkInvoiceBase: string;
   };
 }

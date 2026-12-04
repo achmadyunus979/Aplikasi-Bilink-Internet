@@ -21,10 +21,6 @@ import {
   formatShortDateId,
   normalizeWaNumber,
 } from '../utils/format.ts';
-import {
-  generateDynamicQrisFromImage,
-  type GeneratedDynamicQrisResult,
-} from '../utils/qrisDynamic.ts';
 import type { PublicInvoiceData } from '../types.ts';
 
 interface PublicInvoiceViewProps {
@@ -46,8 +42,6 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [qrisZoomOpen, setQrisZoomOpen] = useState(false);
-  const [dynamicQris, setDynamicQris] = useState<GeneratedDynamicQrisResult | null>(null);
-  const [showOriginalQris, setShowOriginalQris] = useState(false);
 
   useEffect(() => {
     if (!qrisZoomOpen) return;
@@ -57,27 +51,6 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [qrisZoomOpen]);
-
-  useEffect(() => {
-    let active = true;
-    setDynamicQris(null);
-    setShowOriginalQris(false);
-    if (!data || data.status === 'LUNAS' || !data.isp.qrisImage) return;
-    if (data.isp.qrisDynamicEnabled === false) return;
-
-    const billNominal = data.pembayaran ? data.pembayaran.Nominal_Bayar : data.pelanggan.Harga_Langganan;
-    if (!billNominal || billNominal <= 0) return;
-
-    void generateDynamicQrisFromImage(data.isp.qrisImage, billNominal).then((res) => {
-      if (active && res) {
-        setDynamicQris(res);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [data]);
 
   useEffect(() => {
     let active = true;
@@ -153,8 +126,6 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
 
   const isPaid = data.status === 'LUNAS';
   const nominal = data.pembayaran ? data.pembayaran.Nominal_Bayar : data.pelanggan.Harga_Langganan;
-  const usingDynamicQris = Boolean(dynamicQris && !showOriginalQris);
-  const activeQrisSrc = usingDynamicQris && dynamicQris ? dynamicQris.dataUrl : data.isp.qrisImage;
   const periodeTagihan = !isPaid ? data.periodeTagihan : undefined;
   const periodMonths =
     periodeTagihan && periodeTagihan.months.length > 0 ? periodeTagihan.months : [data.bulan];
@@ -308,18 +279,22 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
 
             {/* Payment Instructions when Unpaid */}
             {!isPaid &&
-              (data.isp.daftarBank.length > 0 || Boolean(data.isp.infoRekening) || Boolean(activeQrisSrc)) && (
+              (data.isp.daftarBank.length > 0 ||
+                Boolean(data.isp.infoRekening) ||
+                Boolean(data.isp.qrisImage)) && (
                 <div className="pt-4 border-t border-[var(--border-hairline)] space-y-4">
                   <div className="text-sm font-semibold">
-                    {activeQrisSrc && (data.isp.daftarBank.length > 0 || data.isp.infoRekening)
+                    {data.isp.qrisImage &&
+                    (data.isp.daftarBank.length > 0 || data.isp.infoRekening)
                       ? 'Metode Pembayaran Transfer & QRIS'
-                      : activeQrisSrc
+                      : data.isp.qrisImage
                       ? 'Metode Pembayaran QRIS'
                       : 'Metode Pembayaran Transfer Bank'}
                   </div>
                   <div
                     className={`grid grid-cols-1 gap-4 ${
-                      activeQrisSrc && (data.isp.daftarBank.length > 0 || data.isp.infoRekening)
+                      data.isp.qrisImage &&
+                      (data.isp.daftarBank.length > 0 || data.isp.infoRekening)
                         ? 'md:grid-cols-2'
                         : ''
                     }`}
@@ -328,14 +303,22 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                       <div className="space-y-2.5">
                         <div
                           className={`grid grid-cols-1 gap-2.5 ${
-                            !activeQrisSrc && data.isp.daftarBank.length > 1 ? 'sm:grid-cols-2' : ''
+                            !data.isp.qrisImage && data.isp.daftarBank.length > 1
+                              ? 'sm:grid-cols-2'
+                              : ''
                           }`}
                         >
                           {data.isp.daftarBank.map((bank, idx) => (
                             <div key={idx} className="p-3 rounded-lg border app-surface-muted">
-                              <div className="text-xs font-semibold text-[var(--text-muted)]">{bank.bank}</div>
-                              <div className="text-sm font-bold font-mono tabular-nums mt-0.5">{bank.noRek}</div>
-                              <div className="text-xs text-[var(--text-secondary)]">a.n {bank.atasNama}</div>
+                              <div className="text-xs font-semibold text-[var(--text-muted)]">
+                                {bank.bank}
+                              </div>
+                              <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                                {bank.noRek}
+                              </div>
+                              <div className="text-xs text-[var(--text-secondary)]">
+                                a.n {bank.atasNama}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -345,13 +328,8 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                       </div>
                     )}
 
-                    {activeQrisSrc && (
+                    {data.isp.qrisImage && (
                       <div className="p-4 rounded-lg border app-surface-muted flex flex-col items-center justify-center text-center">
-                        {usingDynamicQris && dynamicQris && (
-                          <div className="mb-2 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                            QRIS Dinamis · Nominal Otomatis {formatRupiah(dynamicQris.amount)}
-                          </div>
-                        )}
                         <button
                           type="button"
                           onClick={() => setQrisZoomOpen(true)}
@@ -359,7 +337,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                           aria-label="Perbesar gambar QRIS"
                         >
                           <img
-                            src={activeQrisSrc}
+                            src={data.isp.qrisImage}
                             alt="Kode QRIS Pembayaran ISP"
                             referrerPolicy="no-referrer"
                             className="w-44 h-44 object-contain rounded bg-white p-1.5 transition-transform duration-150 group-hover:scale-[1.03]"
@@ -370,9 +348,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                           </span>
                         </button>
                         <span className="text-[11px] text-[var(--text-muted)] mt-1">
-                          {usingDynamicQris
-                            ? 'Nominal tagihan otomatis terisi saat QRIS di-scan'
-                            : 'Scan QRIS via e-wallet atau mobile banking'}
+                          Scan QRIS via e-wallet atau mobile banking
                         </span>
                       </div>
                     )}
@@ -401,7 +377,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
         </div>
       </div>
 
-      {qrisZoomOpen && activeQrisSrc && (
+      {qrisZoomOpen && data.isp.qrisImage && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm no-print"
           onClick={() => setQrisZoomOpen(false)}
@@ -415,12 +391,9 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
           >
             <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)]">
               <div className="min-w-0">
-                <div className="text-sm font-bold truncate">
-                  QRIS {usingDynamicQris && dynamicQris?.merchantName ? dynamicQris.merchantName : data.isp.nama}
-                </div>
+                <div className="text-sm font-bold truncate">QRIS {data.isp.nama}</div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">
                   {cleanPeriodText} · {formatRupiah(nominal)}
-                  {usingDynamicQris ? ' · Nominal Otomatis' : ''}
                 </div>
               </div>
               <button
@@ -434,37 +407,21 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
             </div>
 
             <div className="p-5 flex flex-col items-center justify-center bg-slate-950/30">
-              {usingDynamicQris && dynamicQris && (
-                <div className="mb-3 px-3 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-xs font-semibold text-emerald-400">
-                  Nominal Terkunci: {formatRupiah(dynamicQris.amount)}
-                </div>
-              )}
               <img
-                src={activeQrisSrc}
+                src={data.isp.qrisImage}
                 alt="Kode QRIS Pembayaran ISP Diperbesar"
                 referrerPolicy="no-referrer"
                 className="w-full max-w-[360px] max-h-[65vh] object-contain rounded-xl bg-white p-3"
               />
               <p className="text-xs text-[var(--text-muted)] text-center mt-3">
-                {usingDynamicQris
-                  ? 'Scan langsung atau simpan QRIS ini — nominal pembayaran otomatis terisi sesuai tagihan'
-                  : 'Scan langsung atau simpan gambar untuk bayar lewat e-wallet / mobile banking'}
+                Scan langsung atau simpan gambar untuk bayar lewat e-wallet / mobile banking
               </p>
-              {dynamicQris && (
-                <button
-                  type="button"
-                  onClick={() => setShowOriginalQris((prev) => !prev)}
-                  className="mt-2 text-[11px] text-[var(--text-muted)] underline hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  {showOriginalQris ? 'Gunakan QRIS Nominal Otomatis' : 'Lihat QRIS Statis Asli'}
-                </button>
-              )}
             </div>
 
             <div className="px-4 py-3 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
               <a
-                href={activeQrisSrc}
-                download={`QRIS-${data.isp.nama.replace(/\s+/g, '-')}${usingDynamicQris ? `-${nominal}` : ''}.png`}
+                href={data.isp.qrisImage}
+                download={`QRIS-${data.isp.nama.replace(/\s+/g, '-')}.png`}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border app-surface-muted text-xs font-semibold hover:opacity-85"
               >
                 <Download className="w-3.5 h-3.5 text-emerald-500" />
