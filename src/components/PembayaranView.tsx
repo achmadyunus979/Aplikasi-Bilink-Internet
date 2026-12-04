@@ -136,7 +136,11 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     if (preselectedCustomer) {
       setSelectedId(preselectedCustomer.ID_Pelanggan);
       setNominal(preselectedCustomer.Harga_Langganan);
-      setCustomerSearch(preselectedCustomer.Nama);
+      setCustomerSearch(
+        preselectedCustomer.Alamat?.trim()
+          ? `${preselectedCustomer.Nama} • ${preselectedCustomer.Alamat.trim()}`
+          : preselectedCustomer.Nama
+      );
       setMonthCount(1);
       onClearPreselected();
     }
@@ -172,10 +176,15 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         return false;
       }
       if (!q) return true;
+      const trimmedAddress = c.Alamat?.trim() || '';
+      const nameWithAddress = trimmedAddress
+        ? `${c.Nama} • ${trimmedAddress}`.toLowerCase()
+        : c.Nama.toLowerCase();
       return (
         c.Nama.toLowerCase().includes(q) ||
         c.ID_Pelanggan.toLowerCase().includes(q) ||
-        c.Alamat.toLowerCase().includes(q)
+        trimmedAddress.toLowerCase().includes(q) ||
+        nameWithAddress.includes(q)
       );
     });
   }, [customers, customerSearch, leftStatusFilter, paidCustomerIdsForPayMonth]);
@@ -598,7 +607,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold truncate">{c.Nama}</div>
+                      <div className="font-semibold truncate">
+                        {c.Nama}
+                        {c.Alamat?.trim() ? ` • ${c.Alamat.trim()}` : ''}
+                      </div>
                       <div className={`truncate ${active ? 'text-emerald-100' : 'text-[var(--text-muted)]'}`}>
                         {c.ID_Pelanggan} · {c.Paket_Internet} ·{' '}
                         <span
@@ -632,7 +644,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
               <div className="p-3 rounded-lg border app-surface-muted text-xs space-y-1">
                 <div className="flex justify-between gap-2">
                   <span className="text-[var(--text-muted)]">Pelanggan Terpilih</span>
-                  <span className="font-bold text-right">{selectedCustomer.Nama}</span>
+                  <span className="font-bold text-right">
+                    {selectedCustomer.Nama}
+                    {selectedCustomer.Alamat?.trim() ? ` • ${selectedCustomer.Alamat.trim()}` : ''}
+                  </span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-[var(--text-muted)]">Status Layanan</span>
