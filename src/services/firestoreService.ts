@@ -55,6 +55,9 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
     ]),
   ],
   ['QRIS_IMAGE', ''],
+  ['QRIS_DISPLAY_ENABLED', 'true'],
+  ['QRIS_DYNAMIC_ENABLED', 'true'],
+  ['QRIS_STATIC_PAYLOAD', ''],
   ['LINK_INVOICE_BASE', ''],
   ['INFO_REKENING', 'Sertakan ID Pelanggan di berita transfer untuk verifikasi instan.'],
   [
@@ -1266,18 +1269,27 @@ export async function syncPublicInvoiceSnapshot(
     ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
     : Math.max(0, Number(pelanggan.Harga_Langganan) || 0);
 
+  const qrisDynamicEnabled = settings.QRIS_DYNAMIC_ENABLED !== 'false';
   let encodedRangeTx = cleanStr(pembayaran?.ID_Transaksi || '', 64);
   let encodedUnitPay = cleanStr(pembayaran?.Tanggal_Bayar || '', 16);
   let encodedMonths = cleanStr(pembayaran?.Metode_Bayar || '', 32);
 
-  if (hasRangeOverride) {
+  if (!pembayaran && hasRangeOverride) {
     encodedRangeTx = `RNG:${clampedDates.startDate}..${clampedDates.endDate}`.slice(0, 64);
     encodedUnitPay = `UNIT:${unitHarga}`.slice(0, 16);
+    const suffix = qrisDynamicEnabled ? '' : '|S';
+    const maxMonthLen = 32 - suffix.length;
     const joined = monthsList.join(',');
-    encodedMonths =
-      joined.length <= 32
+    const compactMonths =
+      joined.length <= maxMonthLen
         ? joined
-        : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(0, 32);
+        : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(
+            0,
+            maxMonthLen
+          );
+    encodedMonths = `${compactMonths}${suffix}`;
+  } else if (!pembayaran && !qrisDynamicEnabled) {
+    encodedMonths = 'STATIC';
   }
 
   const basePayload = {
@@ -1298,7 +1310,10 @@ export async function syncPublicInvoiceSnapshot(
     ispKontak: cleanStr(settings.KONTAK_ISP || '', 32),
     infoRekening: cleanStr(settings.INFO_REKENING || '', 500),
     daftarBank: cleanStr(settings.DAFTAR_BANK || '[]', 8000),
-    qrisImage: String(settings.QRIS_IMAGE || '').slice(0, 350000),
+    qrisImage:
+      settings.QRIS_DISPLAY_ENABLED === 'false'
+        ? ''
+        : String(settings.QRIS_IMAGE || '').slice(0, 350000),
     updatedAt: serverTimestamp(),
   };
 
@@ -1717,23 +1732,32 @@ export async function getPublicInvoiceByIdFromFirestore(
     const d = snap.data();
     let periodeTagihan: PublicInvoiceData['periodeTagihan'];
     const rawTx = String(d.idTransaksi || '');
+    const rawMetode = String(d.metodeBayar || '');
+    const qrisDynamicEnabled =
+      d.statusBayar !== 'LUNAS' && rawMetode !== 'STATIC' && !rawMetode.endsWith('|S');
+    const cleanMonthsRaw =
+      rawMetode === 'STATIC'
+        ? ''
+        : rawMetode.endsWith('|S')
+        ? rawMetode.slice(0, -2)
+        : rawMetode;
+
     if (d.statusBayar !== 'LUNAS' && rawTx.startsWith('RNG:')) {
       const [sDate = '', eDate = ''] = rawTx.slice(4).split('..');
       const rawUnit = String(d.tanggalBayar || '');
       const parsedUnit = rawUnit.startsWith('UNIT:')
         ? Number(rawUnit.slice(5))
         : Number(d.nominal) || 0;
-      const rawMonths = String(d.metodeBayar || '');
       let months: string[] = [];
-      if (rawMonths.includes('..')) {
-        const [ymPart, countPart] = rawMonths.split('#');
+      if (cleanMonthsRaw.includes('..')) {
+        const [ymPart, countPart] = cleanMonthsRaw.split('#');
         const startYm = ymPart.split('..')[0];
         const count = Math.min(12, Math.max(1, Number(countPart) || 1));
         if (/^\d{4}-\d{2}$/.test(startYm)) {
           months = getMonthRange(startYm, count);
         }
-      } else if (rawMonths) {
-        months = rawMonths
+      } else if (cleanMonthsRaw) {
+        months = cleanMonthsRaw
           .split(',')
           .map((m) => m.trim())
           .filter((m) => /^\d{4}-\d{2}$/.test(m));
@@ -1785,6 +1809,7 @@ export async function getPublicInvoiceByIdFromFirestore(
         infoRekening: String(d.infoRekening || ''),
         daftarBank: parseBankList(String(d.daftarBank || '[]')),
         qrisImage: String(d.qrisImage || ''),
+        qrisDynamicEnabled,
         linkInvoiceBase: '',
       },
     };

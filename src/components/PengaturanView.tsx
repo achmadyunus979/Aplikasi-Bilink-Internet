@@ -24,7 +24,15 @@ import {
   Globe,
   RotateCcw,
   Smartphone,
+  QrCode,
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
+import {
+  decodeQrisFromImageSource,
+  validateQrisPayload,
+  type ParsedQrisInfo,
+} from '../utils/qrisDynamic.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import {
   updatePengaturanDocs,
@@ -104,6 +112,17 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   const [infoRekening, setInfoRekening] = useState(settings.INFO_REKENING || '');
   const [banks, setBanks] = useState<BankAccount[]>(() => parseBankList(settings.DAFTAR_BANK));
   const [qrisImage, setQrisImage] = useState(settings.QRIS_IMAGE || '');
+  const [qrisDisplayEnabled, setQrisDisplayEnabled] = useState(
+    settings.QRIS_DISPLAY_ENABLED !== 'false'
+  );
+  const [qrisDynamicEnabled, setQrisDynamicEnabled] = useState(
+    settings.QRIS_DYNAMIC_ENABLED !== 'false'
+  );
+  const [qrisStaticPayload, setQrisStaticPayload] = useState(settings.QRIS_STATIC_PAYLOAD || '');
+  const [qrisParsedInfo, setQrisParsedInfo] = useState<ParsedQrisInfo | null>(() =>
+    settings.QRIS_STATIC_PAYLOAD ? validateQrisPayload(settings.QRIS_STATIC_PAYLOAD) : null
+  );
+  const [qrisDetecting, setQrisDetecting] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(settings.AI_VOICE_ENABLED !== 'false');
   const [aiVoice, setAiVoice] = useState<AiVoiceName>((settings.AI_VOICE_NAME as AiVoiceName) || 'Kore');
   const [aiEngine, setAiEngine] = useState<'gemini' | 'browser'>(
@@ -189,6 +208,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     setInfoRekening(settings.INFO_REKENING || '');
     setBanks(parseBankList(settings.DAFTAR_BANK));
     setQrisImage(settings.QRIS_IMAGE || '');
+    setQrisDisplayEnabled(settings.QRIS_DISPLAY_ENABLED !== 'false');
+    setQrisDynamicEnabled(settings.QRIS_DYNAMIC_ENABLED !== 'false');
+    const savedPayload = settings.QRIS_STATIC_PAYLOAD || '';
+    setQrisStaticPayload(savedPayload);
+    setQrisParsedInfo(savedPayload ? validateQrisPayload(savedPayload) : null);
     setAiEnabled(settings.AI_VOICE_ENABLED !== 'false');
     setAiVoice((settings.AI_VOICE_NAME as AiVoiceName) || 'Kore');
     setAiEngine(settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini');
@@ -205,27 +229,92 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     );
   }, [settings]);
 
+  useEffect(() => {
+    let active = true;
+    if (!qrisImage) {
+      setQrisParsedInfo(null);
+      return;
+    }
+    const existingValid = qrisStaticPayload ? validateQrisPayload(qrisStaticPayload) : null;
+    if (existingValid) {
+      setQrisParsedInfo(existingValid);
+      return;
+    }
+    setQrisDetecting(true);
+    void decodeQrisFromImageSource(qrisImage)
+      .then((info) => {
+        if (!active) return;
+        setQrisParsedInfo(info);
+        if (info?.rawPayload) {
+          setQrisStaticPayload(info.rawPayload);
+        }
+      })
+      .finally(() => {
+        if (active) setQrisDetecting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrisImage, qrisStaticPayload]);
+
   const handleQrisUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setQrisDetecting(true);
     const reader = new FileReader();
     reader.onload = () => {
+      const rawDataUrl = String(reader.result);
       const img = new Image();
-      img.onload = () => {
-        const maxSide = 480;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setQrisImage(canvas.toDataURL('image/jpeg', 0.82));
+      img.onload = async () => {
+        try {
+          const decodedFull = await decodeQrisFromImageSource(rawDataUrl);
+
+          const renderCompressed = (maxSide: number, quality: number): string => {
+            const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return '';
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            return canvas.toDataURL('image/jpeg', quality);
+          };
+
+          let compressed = renderCompressed(880, 0.9);
+          if (compressed.length > 280000) {
+            compressed = renderCompressed(720, 0.84);
+          }
+          if (compressed.length > 320000) {
+            compressed = renderCompressed(560, 0.78);
+          }
+
+          if (decodedFull) {
+            const verifyCompressed = await decodeQrisFromImageSource(compressed);
+            if (!verifyCompressed) {
+              const highRes = renderCompressed(1024, 0.92);
+              if (highRes && highRes.length <= 330000 && (await decodeQrisFromImageSource(highRes))) {
+                compressed = highRes;
+              }
+            }
+            setQrisStaticPayload(decodedFull.rawPayload);
+            setQrisParsedInfo(decodedFull);
+          } else {
+            const retryDecoded = await decodeQrisFromImageSource(compressed);
+            setQrisStaticPayload(retryDecoded?.rawPayload || '');
+            setQrisParsedInfo(retryDecoded);
+          }
+
+          if (compressed) {
+            setQrisImage(compressed);
+          }
+        } finally {
+          setQrisDetecting(false);
         }
       };
-      img.src = String(reader.result);
+      img.onerror = () => setQrisDetecting(false);
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -407,6 +496,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
         payload.INFO_REKENING = infoRekening;
         payload.DAFTAR_BANK = JSON.stringify(banks);
         payload.QRIS_IMAGE = qrisImage;
+        payload.QRIS_DISPLAY_ENABLED = qrisDisplayEnabled ? 'true' : 'false';
+        payload.QRIS_DYNAMIC_ENABLED = qrisDynamicEnabled ? 'true' : 'false';
+        payload.QRIS_STATIC_PAYLOAD = qrisStaticPayload;
       }
 
       await updatePengaturanDocs(ownerUid, payload);
@@ -1356,26 +1448,133 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
                 ))}
               </div>
 
-              <div className="pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between gap-4">
-                <div>
-                  <div className="font-semibold">Gambar QRIS Terkompresi</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    Otomatis dikompres ke base64 agar ringan di Firestore
+              <div className="pt-3 border-t border-[var(--border-hairline)] space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="font-semibold">Gambar QRIS Merchant</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Unggah gambar QRIS statis Anda. Gambar otomatis dikompres agar ringan di cloud.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface-muted font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{qrisImage ? 'Ganti QRIS' : 'Unggah QRIS'}</span>
+                        <input type="file" accept="image/*" onChange={handleQrisUpload} className="hidden" />
+                      </label>
+                      {qrisImage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQrisImage('');
+                            setQrisStaticPayload('');
+                            setQrisParsedInfo(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-500/30 text-red-500 font-semibold hover:bg-red-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <label className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface-muted font-semibold cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Unggah QRIS</span>
-                    <input type="file" accept="image/*" onChange={handleQrisUpload} className="hidden" />
-                  </label>
+
+                  {qrisImage && (
+                    <div className="relative shrink-0">
+                      <img
+                        src={qrisImage}
+                        alt="Preview QRIS"
+                        referrerPolicy="no-referrer"
+                        className={`w-20 h-20 object-contain rounded-lg bg-white p-1 border border-[var(--border-hairline)] transition-opacity ${
+                          qrisDisplayEnabled ? 'opacity-100' : 'opacity-40'
+                        }`}
+                      />
+                      {!qrisDisplayEnabled && (
+                        <span className="mt-1 block text-[10px] text-center font-semibold text-amber-500">
+                          Tersembunyi
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {qrisImage && (
-                  <img
-                    src={qrisImage}
-                    alt="Preview QRIS"
-                    referrerPolicy="no-referrer"
-                    className="w-20 h-20 object-contain rounded-lg bg-white p-1 border border-[var(--border-hairline)]"
+                <label className="flex items-start gap-2 p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/60 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={qrisDisplayEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setQrisDisplayEnabled(next);
+                      void updatePengaturanDocs(ownerUid, {
+                        QRIS_DISPLAY_ENABLED: next ? 'true' : 'false',
+                      }).catch((err) =>
+                        setNotice({ type: 'error', text: (err as Error).message })
+                      );
+                    }}
+                    className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500"
                   />
+                  <span className="leading-relaxed">
+                    <span className="font-semibold text-[var(--text-primary)] block">
+                      Tampilkan QRIS di Nota Online
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Jika dicentang, gambar QRIS tampil di Nota Online pelanggan. Jika tidak dicentang, tampilan dan tempat QRIS tidak ditampilkan di Nota Online.
+                    </span>
+                  </span>
+                </label>
+
+                {qrisImage && qrisDisplayEnabled && (
+                  <div className="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/60 space-y-2">
+                    {qrisDetecting ? (
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                        <QrCode className="w-3.5 h-3.5 animate-pulse text-emerald-500 shrink-0" />
+                        <span>Membaca kode QRIS...</span>
+                      </div>
+                    ) : qrisParsedInfo ? (
+                      <div className="flex items-start gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>
+                          QRIS terbaca:{' '}
+                          <strong>
+                            {qrisParsedInfo.merchantName || 'Merchant QRIS'}
+                            {qrisParsedInfo.merchantCity ? ` (${qrisParsedInfo.merchantCity})` : ''}
+                          </strong>{' '}
+                          — siap mengisi nominal otomatis.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>
+                          Kode QR pada gambar belum terbaca otomatis (tetap tampil sebagai QRIS statis). Unggah foto QR yang lebih jelas/terpotong rapi agar nominal otomatis bisa aktif.
+                        </span>
+                      </div>
+                    )}
+
+                    <label className="flex items-start gap-2 pt-1 border-t border-[var(--border-hairline)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={qrisDynamicEnabled}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setQrisDynamicEnabled(next);
+                          void updatePengaturanDocs(ownerUid, {
+                            QRIS_DYNAMIC_ENABLED: next ? 'true' : 'false',
+                          }).catch((err) =>
+                            setNotice({ type: 'error', text: (err as Error).message })
+                          );
+                        }}
+                        className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span className="leading-relaxed">
+                        <span className="font-semibold text-[var(--text-primary)] block">
+                          Otomatis isi nominal tagihan di QRIS (QRIS Dinamis Gratis)
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          Saat aktif, Nota Online &amp; layar kasir mengubah QRIS agar nominal langsung terkunci sesuai tagihan tanpa biaya tambahan. Matikan kapan saja untuk kembali ke QRIS statis asli.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
                 )}
               </div>
             </div>

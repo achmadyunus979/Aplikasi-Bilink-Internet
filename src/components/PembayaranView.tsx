@@ -37,6 +37,10 @@ import {
   type BluetoothPrinterInfo,
 } from '../utils/thermalPrinter.ts';
 import { ThermalReceiptModal } from './ThermalReceiptModal.tsx';
+import {
+  generateDynamicQrisFromImage,
+  type GeneratedDynamicQrisResult,
+} from '../utils/qrisDynamic.ts';
 import type { PaymentMethod, Pelanggan, Pembayaran, SettingsMap, UserRole } from '../types.ts';
 
 interface PembayaranViewProps {
@@ -81,6 +85,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [receiptItems, setReceiptItems] = useState<Pembayaran[] | null>(null);
   const [showQrisFullscreen, setShowQrisFullscreen] = useState(false);
+  const [dynamicQrisModal, setDynamicQrisModal] = useState<GeneratedDynamicQrisResult | null>(null);
   const [trxSearch, setTrxSearch] = useState('');
   const [rightStatusTab, setRightStatusTab] = useState<PaymentStatusTab>('ALL');
 
@@ -98,6 +103,33 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     }
     return unsub;
   }, [settings.THERMAL_BT_DEVICE_ID]);
+
+  useEffect(() => {
+    let active = true;
+    setDynamicQrisModal(null);
+    if (!showQrisFullscreen || !settings.QRIS_IMAGE) return;
+    if (settings.QRIS_DYNAMIC_ENABLED === 'false') return;
+    const totalAmt = Math.max(0, Math.round((Number(nominal) || 0) * monthCount));
+    if (totalAmt <= 0) return;
+
+    void generateDynamicQrisFromImage(
+      settings.QRIS_IMAGE,
+      totalAmt,
+      settings.QRIS_STATIC_PAYLOAD
+    ).then((res) => {
+      if (active && res) setDynamicQrisModal(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    showQrisFullscreen,
+    settings.QRIS_IMAGE,
+    settings.QRIS_DYNAMIC_ENABLED,
+    settings.QRIS_STATIC_PAYLOAD,
+    nominal,
+    monthCount,
+  ]);
 
   const transactions = useMemo(
     () => allTransactions.filter((t) => t.Bulan_Tagihan === bulan),
@@ -1107,14 +1139,20 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
             </div>
 
             <div className="text-xs text-[var(--text-muted)]">
-              {settings.NAMA_ISP || 'NetBill Pro'} · Total ({monthCount} bln):{' '}
+              {dynamicQrisModal?.merchantName || settings.NAMA_ISP || 'NetBill Pro'} · Total ({monthCount} bln):{' '}
               <span className="font-mono font-bold text-emerald-500">{formatRupiah(totalNominal)}</span>
             </div>
+
+            {dynamicQrisModal && (
+              <div className="inline-block px-3 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-semibold text-emerald-500">
+                QRIS Dinamis · Nominal Otomatis {formatRupiah(dynamicQrisModal.amount)}
+              </div>
+            )}
 
             {settings.QRIS_IMAGE ? (
               <div className="bg-white p-4 rounded-xl inline-block mx-auto">
                 <img
-                  src={settings.QRIS_IMAGE}
+                  src={dynamicQrisModal?.dataUrl || settings.QRIS_IMAGE}
                   alt="QRIS ISP Fullscreen"
                   referrerPolicy="no-referrer"
                   className="w-64 h-64 object-contain"
