@@ -92,6 +92,12 @@ export interface SettingsMap {
   [key: string]: string;
 }
 
+export interface DashboardOverdueItem {
+  pelanggan: Pelanggan;
+  unpaidMonths: string[];
+  totalTunggakan: number;
+}
+
 export interface DashboardSummary {
   bulan: string;
   totalPelanggan: number;
@@ -105,6 +111,7 @@ export interface DashboardSummary {
   jumlahMenunggak: number;
   labaBersih: number;
   pelangganMenunggak: Pelanggan[];
+  tunggakanItems: DashboardOverdueItem[];
   chart6Bulan: Array<{
     bulan: string;
     label: string;

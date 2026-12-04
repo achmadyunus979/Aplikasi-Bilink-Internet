@@ -15,15 +15,18 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
+  addMonthsToYm,
   buildShortInvoiceCode,
   clampDateRangeToMonths,
   getMonthEndDate,
   getMonthRange,
   getMonthStartDate,
+  getTodayDate,
   normalizeWaNumber,
   parseBankList,
 } from '../utils/format.ts';
 import type {
+  DashboardOverdueItem,
   DashboardSummary,
   Pelanggan,
   Pembayaran,
@@ -1057,28 +1060,107 @@ export function computeDashboardSummary(
   bulan: string,
   pelangganList: Pelanggan[],
   pembayaranList: Pembayaran[],
-  pengeluaranList: Pengeluaran[]
+  pengeluaranList: Pengeluaran[],
+  todayDateOverride?: string
 ): DashboardSummary {
   const paidThisMonth = pembayaranList.filter((p) => p.Bulan_Tagihan === bulan);
-  const paidIds = new Set(paidThisMonth.map((p) => p.ID_Pelanggan));
+
+  const todayStr =
+    todayDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(todayDateOverride)
+      ? todayDateOverride
+      : getTodayDate();
+  const currentMonth = todayStr.slice(0, 7);
+  const todayDay = Number(todayStr.slice(8, 10)) || 1;
+
+  const isMonthOverdue = (ymKey: string): boolean => {
+    if (!/^\d{4}-\d{2}$/.test(ymKey)) return false;
+    if (ymKey < currentMonth) return true;
+    if (ymKey === currentMonth) return todayDay > 10;
+    return false;
+  };
+
+  const paidMonthsByCustomer = new Map<string, Set<string>>();
+  const earliestPaidByCustomer = new Map<string, string>();
+  const prevMonth = addMonthsToYm(bulan, -1);
+  let hasPrevMonthPayments = false;
+
+  for (const p of pembayaranList) {
+    if (!/^\d{4}-\d{2}$/.test(p.Bulan_Tagihan)) continue;
+    if (p.Bulan_Tagihan === prevMonth) hasPrevMonthPayments = true;
+    let paidSet = paidMonthsByCustomer.get(p.ID_Pelanggan);
+    if (!paidSet) {
+      paidSet = new Set<string>();
+      paidMonthsByCustomer.set(p.ID_Pelanggan, paidSet);
+    }
+    paidSet.add(p.Bulan_Tagihan);
+    const prevEarliest = earliestPaidByCustomer.get(p.ID_Pelanggan);
+    if (!prevEarliest || p.Bulan_Tagihan < prevEarliest) {
+      earliestPaidByCustomer.set(p.ID_Pelanggan, p.Bulan_Tagihan);
+    }
+  }
+
+  const minLookbackMonth = addMonthsToYm(bulan, -12);
 
   let aktif = 0;
   let isolir = 0;
   let nonaktif = 0;
   let totalTunggakan = 0;
-  const menunggak: Pelanggan[] = [];
+  const tunggakanItems: DashboardOverdueItem[] = [];
 
   for (const c of pelangganList) {
     if (c.Status_Layanan === 'Aktif') aktif++;
     else if (c.Status_Layanan === 'Isolir') isolir++;
     else nonaktif++;
 
-    if (c.Status_Layanan !== 'Nonaktif' && !paidIds.has(c.ID_Pelanggan)) {
-      totalTunggakan += Number(c.Harga_Langganan) || 0;
-      menunggak.push(c);
+    if (c.Status_Layanan === 'Nonaktif') continue;
+
+    const custPaid = paidMonthsByCustomer.get(c.ID_Pelanggan) || new Set<string>();
+    const firstPaid = earliestPaidByCustomer.get(c.ID_Pelanggan) || null;
+    const unpaidMonths: string[] = [];
+
+    // 1. Cek tunggakan bulan-bulan sebelumnya yang belum dibayar
+    if (firstPaid && firstPaid < bulan) {
+      const startCheck = firstPaid > minLookbackMonth ? firstPaid : minLookbackMonth;
+      let cursor = startCheck;
+      let guard = 0;
+      while (cursor < bulan && guard < 13) {
+        if (isMonthOverdue(cursor) && !custPaid.has(cursor)) {
+          unpaidMonths.push(cursor);
+        }
+        cursor = addMonthsToYm(cursor, 1);
+        guard++;
+      }
+    } else if (!firstPaid && hasPrevMonthPayments && isMonthOverdue(prevMonth)) {
+      unpaidMonths.push(prevMonth);
+    }
+
+    // 2. Cek tagihan bulan berjalan hanya jika sudah di atas tanggal 10 (bukan dari tanggal 1)
+    if (isMonthOverdue(bulan) && !custPaid.has(bulan)) {
+      unpaidMonths.push(bulan);
+    }
+
+    if (unpaidMonths.length > 0) {
+      const custTotal = unpaidMonths.length * (Number(c.Harga_Langganan) || 0);
+      totalTunggakan += custTotal;
+      tunggakanItems.push({
+        pelanggan: c,
+        unpaidMonths,
+        totalTunggakan: custTotal,
+      });
     }
   }
-  menunggak.sort((a, b) => a.Tanggal_Jatuh_Tempo - b.Tanggal_Jatuh_Tempo);
+
+  tunggakanItems.sort((a, b) => {
+    const aFirst = a.unpaidMonths[0] || bulan;
+    const bFirst = b.unpaidMonths[0] || bulan;
+    if (aFirst !== bFirst) return aFirst.localeCompare(bFirst);
+    if (a.pelanggan.Tanggal_Jatuh_Tempo !== b.pelanggan.Tanggal_Jatuh_Tempo) {
+      return a.pelanggan.Tanggal_Jatuh_Tempo - b.pelanggan.Tanggal_Jatuh_Tempo;
+    }
+    return a.pelanggan.Nama.localeCompare(b.pelanggan.Nama);
+  });
+
+  const menunggak = tunggakanItems.map((item) => item.pelanggan);
 
   const pemasukanPeriode = paidThisMonth.reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
   const totalPengeluaranPeriode = pengeluaranList
@@ -1113,6 +1195,7 @@ export function computeDashboardSummary(
     jumlahMenunggak: menunggak.length,
     labaBersih: pemasukanPeriode - totalPengeluaranPeriode,
     pelangganMenunggak: menunggak,
+    tunggakanItems,
     chart6Bulan,
   };
 }

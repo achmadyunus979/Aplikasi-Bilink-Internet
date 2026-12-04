@@ -16,8 +16,12 @@ import { computeDashboardSummary, syncPublicInvoiceSnapshot } from '../services/
 import {
   compileWaTemplate,
   formatBulanLabel,
+  formatInvoicePeriodLabel,
   formatRupiah,
   formatShortDateId,
+  getMonthEndDate,
+  getMonthStartDate,
+  getTodayDate,
   normalizeWaNumber,
 } from '../utils/format.ts';
 import type {
@@ -63,9 +67,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [aiScript, setAiScript] = useState('');
   const [aiError, setAiError] = useState('');
 
+  const todayStr = getTodayDate();
+  const isBeforeOrOn10thCurrentMonth =
+    bulan === todayStr.slice(0, 7) && (Number(todayStr.slice(8, 10)) || 1) <= 10;
+
   const summary = useMemo(
-    () => computeDashboardSummary(bulan, pelangganList, pembayaranList, pengeluaranList),
-    [bulan, pelangganList, pembayaranList, pengeluaranList]
+    () => computeDashboardSummary(bulan, pelangganList, pembayaranList, pengeluaranList, todayStr),
+    [bulan, pelangganList, pembayaranList, pengeluaranList, todayStr]
   );
 
   const buildBrowserSummaryScript = () =>
@@ -322,7 +330,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatRupiah(summary.totalTunggakan)}
           </div>
           <div className="mt-2 text-xs text-[var(--text-secondary)]">
-            {summary.jumlahMenunggak} pelanggan belum bayar
+            {summary.jumlahMenunggak} pelanggan menunggak
+            {isBeforeOrOn10thCurrentMonth ? ' (bln sebelumnya)' : ''}
           </div>
         </div>
 
@@ -352,41 +361,70 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="lg:col-span-5 p-5 rounded-xl border app-surface flex flex-col">
-          <div className="flex items-center justify-between mb-4">
-            <div>
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="min-w-0">
               <h3 className="text-sm font-bold">Jatuh Tempo &amp; Menunggak</h3>
               <p className="text-xs text-[var(--text-muted)]">
-                Pelanggan belum lunas periode {formatBulanLabel(bulan)}
+                {isBeforeOrOn10thCurrentMonth
+                  ? `Tunggakan bulan sebelumnya (tagihan ${formatBulanLabel(bulan)} tampil di atas tgl 10)`
+                  : `Belum lunas ${formatBulanLabel(bulan)} & bulan sebelumnya (di atas tgl 10)`}
               </p>
             </div>
-            <span className="text-xs font-mono font-semibold text-amber-600 dark:text-amber-400">
-              {summary.pelangganMenunggak.length} akun
+            <span className="text-xs font-mono font-semibold text-amber-600 dark:text-amber-400 shrink-0">
+              {summary.tunggakanItems.length} akun
             </span>
           </div>
 
           <div className="flex-1 overflow-y-auto max-h-72 divide-y divide-[var(--border-hairline)]">
-            {summary.pelangganMenunggak.length === 0 && (
+            {summary.tunggakanItems.length === 0 && (
               <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                Seluruh pelanggan aktif telah melunasi tagihan bulan ini.
+                {isBeforeOrOn10thCurrentMonth
+                  ? `Tidak ada tunggakan bulan sebelumnya. Tagihan ${formatBulanLabel(bulan)} mulai tampil di atas tanggal 10.`
+                  : 'Seluruh pelanggan aktif telah melunasi tagihan hingga periode ini.'}
               </div>
             )}
 
-            {summary.pelangganMenunggak.map((cust) => {
+            {summary.tunggakanItems.map((item) => {
+              const { pelanggan: cust, unpaidMonths, totalTunggakan } = item;
+              const targetInvoiceBulan = unpaidMonths[unpaidMonths.length - 1] || bulan;
+              const periodStart = getMonthStartDate(unpaidMonths[0] || targetInvoiceBulan);
+              const periodEnd = getMonthEndDate(targetInvoiceBulan);
+              const periodLabel = formatInvoicePeriodLabel(
+                unpaidMonths,
+                periodStart,
+                periodEnd,
+                targetInvoiceBulan
+              );
               const waNum = normalizeWaNumber(cust.No_WA);
               const msg = compileWaTemplate(
                 settings.TEMPLATE_TAGIHAN_WA || '',
                 cust,
-                bulan,
+                targetInvoiceBulan,
                 settings,
                 null,
-                ownerUid
+                ownerUid,
+                {
+                  nominal: totalTunggakan,
+                  unpaidMonths,
+                  startDate: periodStart,
+                  endDate: periodEnd,
+                }
               );
               const waHref = waNum ? `https://wa.me/${waNum}?text=${encodeURIComponent(msg)}` : '';
+              const billingSyncPeriod = {
+                startDate: periodStart,
+                endDate: periodEnd,
+                months: unpaidMonths,
+                unitHarga: cust.Harga_Langganan,
+              };
 
               return (
                 <div key={cust.ID_Pelanggan} className="py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">{cust.Nama}</div>
+                    <div className="text-sm font-semibold truncate">
+                      {cust.Nama}
+                      {cust.Alamat?.trim() ? ` • ${cust.Alamat.trim()}` : ''}
+                    </div>
                     <div className="text-xs text-[var(--text-muted)] truncate">
                       {cust.Paket_Internet} · JT Tgl {cust.Tanggal_Jatuh_Tempo} ·{' '}
                       <span
@@ -399,6 +437,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {cust.Status_Layanan}
                       </span>
                     </div>
+                    <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400 truncate mt-0.5">
+                      Belum bayar: {periodLabel}
+                      {unpaidMonths.length > 1 ? ` (${unpaidMonths.length} bln)` : ''}
+                    </div>
                     {cust.Janji_Bayar && (
                       <div className="text-[11px] text-sky-600 dark:text-sky-400 truncate mt-0.5">
                         Janji bayar: {formatShortDateId(cust.Janji_Bayar)}
@@ -410,7 +452,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <div className="text-right mr-1">
                       <div className="text-xs font-bold font-mono tabular-nums">
-                        {formatRupiah(cust.Harga_Langganan)}
+                        {formatRupiah(totalTunggakan)}
                       </div>
                     </div>
 
@@ -420,9 +462,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => {
-                          void syncPublicInvoiceSnapshot(ownerUid, cust, bulan, null, settings).catch(
-                            () => {}
-                          );
+                          void syncPublicInvoiceSnapshot(
+                            ownerUid,
+                            cust,
+                            targetInvoiceBulan,
+                            null,
+                            settings,
+                            billingSyncPeriod
+                          ).catch(() => {});
                         }}
                         title="Kirim Tagihan WhatsApp"
                         className="p-2 rounded-lg border app-surface-muted text-emerald-600 dark:text-emerald-400 hover:opacity-80"
@@ -434,10 +481,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
-                        await syncPublicInvoiceSnapshot(ownerUid, cust, bulan, null, settings).catch(
-                          () => {}
-                        );
-                        onOpenPublicInvoice(cust.ID_Pelanggan, bulan);
+                        await syncPublicInvoiceSnapshot(
+                          ownerUid,
+                          cust,
+                          targetInvoiceBulan,
+                          null,
+                          settings,
+                          billingSyncPeriod
+                        ).catch(() => {});
+                        onOpenPublicInvoice(cust.ID_Pelanggan, targetInvoiceBulan);
                       }}
                       title="Buka Invoice Publik"
                       className="p-2 rounded-lg border app-surface-muted text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
