@@ -55,8 +55,10 @@ const VARIABLE_TOKENS = [
   '{alamat}',
   '{wa}',
   '{bulan}',
+  '{masa_aktif}',
   '{periode_tanggal}',
   '{paket}',
+  '{harga_bulanan}',
   '{nominal}',
   '{jatuh_tempo}',
   '{rekening}',
@@ -64,6 +66,12 @@ const VARIABLE_TOKENS = [
   '{metode}',
   '{link_invoice}',
 ];
+
+const RECOMMENDED_TEMPLATE_TAGIHAN =
+  'Yth. Bapak / Ibu\n{nama} • {alamat}\n{wa}\n\nPEMBERITAHUAN\nTagihan Bulan : {bulan}\nJenis Paket : {paket}\nBiaya Perbulan : {harga_bulanan}\nPPN 0% : Rp. 0\nBesar Tagihan : {nominal}\n\nMasa aktif s/d {masa_aktif}\nKet : *BELUM TERBAYAR*\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}';
+
+const RECOMMENDED_TEMPLATE_LUNAS =
+  'Yth. Bapak / Ibu\n{nama} • {alamat}\n{wa}\n\nPEMBERITAHUAN\nTagihan Bulan : {bulan}\nJenis Paket : {paket}\nBiaya Perbulan : {harga_bulanan}\nPPN 0% : Rp. 0\nBesar Tagihan : {nominal}\n\nMasa aktif s/d {masa_aktif}\nKet : *SUDAH TERBAYAR* ({metode} · {trx})\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}';
 
 function normalizeDatePair(startDate: string, endDate: string, fallbackBulan: string): [string, string] {
   const s = /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : getMonthStartDate(fallbackBulan);
@@ -807,18 +815,33 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="p-5 rounded-xl border app-surface space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold">Kustomisasi Template WhatsApp</h3>
               {userRole === 'Admin' && (
-                <button
-                  type="button"
-                  onClick={handleSaveTemplates}
-                  disabled={savingTpl}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{savingTpl ? 'Menyimpan...' : 'Simpan Template'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTplTagihan(RECOMMENDED_TEMPLATE_TAGIHAN);
+                      setTplLunas(RECOMMENDED_TEMPLATE_LUNAS);
+                      setSaveNotice(
+                        'Format chat baru (dengan {masa_aktif} & {harga_bulanan}) dimuat. Klik "Simpan Template" untuk menyimpan.'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border app-surface-muted text-xs font-semibold hover:opacity-85 cursor-pointer"
+                  >
+                    <span>Pakai Format Chat Baru</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveTemplates}
+                    disabled={savingTpl}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingTpl ? 'Menyimpan...' : 'Simpan Template'}</span>
+                  </button>
+                </div>
               )}
             </div>
 

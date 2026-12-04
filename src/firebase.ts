@@ -100,24 +100,31 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (!resolvedFirebaseConfig.apiKey || !resolvedFirebaseConfig.projectId) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  const delays = [0, 1500, 3000];
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delays[i]));
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!msg.includes('the client is offline')) {
+        // Server reached (e.g. permission-denied from rules), so Firebase config is valid
         return;
-      }
-      try {
-        await getDocFromServer(doc(db, 'test', 'connection'));
-      } catch (retryError) {
-        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
-          console.error('Please check your Firebase configuration.');
-        }
       }
     }
   }
+  console.warn('Koneksi Firestore masih tertunda (mode offline/jaringan lambat).');
 }

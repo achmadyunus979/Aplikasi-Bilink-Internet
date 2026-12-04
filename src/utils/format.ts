@@ -132,36 +132,63 @@ export function clampDateRangeToMonths(
   return { startDate: nextStart, endDate: nextEnd };
 }
 
+export function formatMasaAktif(jatuhTempoDay: number | undefined, targetYm: string): string {
+  const ym = /^\d{4}-\d{2}$/.test(targetYm) ? targetYm : getCurrentMonth();
+  const [year, month] = ym.split('-').map(Number);
+  const lastDay = new Date(year, month, 0).getDate();
+  const safeDay = Math.min(lastDay, Math.max(1, Math.round(Number(jatuhTempoDay) || 10)));
+  const date = new Date(year, month - 1, safeDay);
+  return new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+}
+
+function isContiguousMonthList(months: string[]): boolean {
+  if (months.length <= 1) return true;
+  for (let i = 1; i < months.length; i++) {
+    if (addMonthsToYm(months[i - 1], 1) !== months[i]) return false;
+  }
+  return true;
+}
+
+function formatMonthOnlyId(ym: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return ym;
+  const [year, month] = ym.split('-').map(Number);
+  return new Intl.DateTimeFormat('id-ID', { month: 'long' }).format(new Date(year, month - 1, 1));
+}
+
 export function formatInvoicePeriodLabel(
   months: string[],
-  startDate?: string,
-  endDate?: string,
+  _startDate?: string,
+  _endDate?: string,
   fallbackBulan?: string
 ): string {
-  const validMonths = months.filter((m) => /^\d{4}-\d{2}$/.test(m));
-  const hasRangeDates =
-    Boolean(startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) &&
-    Boolean(endDate && /^\d{4}-\d{2}-\d{2}$/.test(endDate));
-  const dateRangeText = hasRangeDates
-    ? `${formatShortDateId(startDate)} s/d ${formatShortDateId(endDate)}`
-    : '';
+  const validMonths = Array.from(
+    new Set(months.filter((m) => /^\d{4}-\d{2}$/.test(m)))
+  ).sort();
 
   if (validMonths.length > 1) {
-    const monthNames = validMonths.map((m) => formatBulanLabel(m)).join(', ');
-    return dateRangeText
-      ? `${monthNames} (${validMonths.length} bulan: ${dateRangeText})`
-      : `${monthNames} (${validMonths.length} bulan)`;
+    const first = validMonths[0];
+    const last = validMonths[validMonths.length - 1];
+    const sameYear = first.slice(0, 4) === last.slice(0, 4);
+
+    if (isContiguousMonthList(validMonths)) {
+      if (sameYear) {
+        return `${formatMonthOnlyId(first)} - ${formatMonthOnlyId(last)} ${last.slice(0, 4)}`;
+      }
+      return `${formatBulanLabel(first)} - ${formatBulanLabel(last)}`;
+    }
+
+    if (sameYear) {
+      return `${validMonths.map(formatMonthOnlyId).join(', ')} ${last.slice(0, 4)}`;
+    }
+    return validMonths.map((m) => formatBulanLabel(m)).join(', ');
   }
 
   const singleMonth = validMonths[0] || fallbackBulan || getCurrentMonth();
-  const baseLabel = formatBulanLabel(singleMonth);
-  if (
-    hasRangeDates &&
-    (startDate !== getMonthStartDate(singleMonth) || endDate !== getMonthEndDate(singleMonth))
-  ) {
-    return `${baseLabel} (${dateRangeText})`;
-  }
-  return baseLabel;
+  return formatBulanLabel(singleMonth);
 }
 
 export function parseBankList(jsonStr: string | undefined): BankAccount[] {
@@ -283,31 +310,41 @@ export function compileWaTemplate(
       ? clampDateRangeToMonths(overrides.startDate, overrides.endDate, overrides.unpaidMonths)
       : { startDate: overrides?.startDate, endDate: overrides?.endDate };
 
-  const computedPeriodLabel =
+  const targetMonths =
     overrides?.unpaidMonths && overrides.unpaidMonths.length > 0
-      ? formatInvoicePeriodLabel(
-          overrides.unpaidMonths,
-          clampedOverrides.startDate,
-          clampedOverrides.endDate,
-          bulan
-        )
-      : clampedOverrides.startDate && clampedOverrides.endDate
-      ? formatInvoicePeriodLabel([bulan], clampedOverrides.startDate, clampedOverrides.endDate, bulan)
-      : formatBulanLabel(bulan);
+      ? overrides.unpaidMonths
+      : [bulan];
+  const lastTargetMonth = targetMonths[targetMonths.length - 1] || bulan;
+
+  const computedPeriodLabel = formatInvoicePeriodLabel(
+    targetMonths,
+    clampedOverrides.startDate,
+    clampedOverrides.endDate,
+    bulan
+  );
   const bulanText = overrides?.bulanLabel || computedPeriodLabel;
   const dateRangeOnly =
     clampedOverrides.startDate && clampedOverrides.endDate
       ? `${formatShortDateId(clampedOverrides.startDate)} s/d ${formatShortDateId(clampedOverrides.endDate)}`
-      : formatBulanLabel(bulan);
+      : formatBulanLabel(lastTargetMonth);
+  const masaAktifText = formatMasaAktif(pelanggan.Tanggal_Jatuh_Tempo, lastTargetMonth);
   const trxText = overrides?.trxText || pembayaran?.ID_Transaksi || '-';
 
-  return (template || '')
+  // Upgrade legacy "Masa aktif s/d {jatuh_tempo} {bulan}" inline pattern to {masa_aktif}
+  const normalizedTemplate = (template || '').replace(
+    /Masa\s+aktif\s+s\/d\s*\{jatuh_tempo\}\s*\{bulan\}/gi,
+    'Masa aktif s/d {masa_aktif}'
+  );
+
+  return normalizedTemplate
     .replace(/\{nama\}/gi, pelanggan.Nama)
     .replace(/\{alamat\}/gi, pelanggan.Alamat)
     .replace(/\{wa\}/gi, pelanggan.No_WA)
     .replace(/\{bulan\}/gi, bulanText)
     .replace(/\{periode_tanggal\}/gi, dateRangeOnly)
+    .replace(/\{masa_aktif\}/gi, masaAktifText)
     .replace(/\{paket\}/gi, pelanggan.Paket_Internet)
+    .replace(/\{harga_bulanan\}/gi, formatRupiah(pelanggan.Harga_Langganan))
     .replace(/\{nominal\}/gi, formatRupiah(nominal))
     .replace(/\{jatuh_tempo\}/gi, `Tanggal ${pelanggan.Tanggal_Jatuh_Tempo}`)
     .replace(/\{rekening\}/gi, rekeningText)

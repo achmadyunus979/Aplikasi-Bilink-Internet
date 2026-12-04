@@ -59,11 +59,11 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
   ['INFO_REKENING', 'Sertakan ID Pelanggan di berita transfer untuk verifikasi instan.'],
   [
     'TEMPLATE_TAGIHAN_WA',
-    'Halo Bapak/Ibu *{nama}*,\n\nKami informasikan tagihan internet *{paket}* untuk periode *{bulan}* sebesar *{nominal}* (jatuh tempo {jatuh_tempo}).\n\nPembayaran dapat dilakukan melalui:\n{rekening}\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}\n\nTerima kasih telah berlangganan.',
+    'Yth. Bapak / Ibu\n{nama} • {alamat}\n{wa}\n\nPEMBERITAHUAN\nTagihan Bulan : {bulan}\nJenis Paket : {paket}\nBiaya Perbulan : {harga_bulanan}\nPPN 0% : Rp. 0\nBesar Tagihan : {nominal}\n\nMasa aktif s/d {masa_aktif}\nKet : *BELUM TERBAYAR*\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}',
   ],
   [
     'TEMPLATE_LUNAS_WA',
-    'Terima kasih Bapak/Ibu *{nama}*!\n\nPembayaran tagihan internet periode *{bulan}* sebesar *{nominal}* via *{metode}* telah kami terima.\nNo. Transaksi: *{trx}*\n\nCetak/unduh struk invoice Anda di:\n{link_invoice}\n\nLayanan internet Anda tetap aktif lancar.',
+    'Yth. Bapak / Ibu\n{nama} • {alamat}\n{wa}\n\nPEMBERITAHUAN\nTagihan Bulan : {bulan}\nJenis Paket : {paket}\nBiaya Perbulan : {harga_bulanan}\nPPN 0% : Rp. 0\nBesar Tagihan : {nominal}\n\nMasa aktif s/d {masa_aktif}\nKet : *SUDAH TERBAYAR* ({metode} · {trx})\n\nLihat rincian & QRIS di Invoice Online Anda:\n{link_invoice}',
   ],
   ['THEME_MODE', 'dark'],
   ['AI_VOICE_ENABLED', 'true'],

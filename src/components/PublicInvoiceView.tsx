@@ -6,6 +6,8 @@ import {
 } from '../services/firestoreService.ts';
 import {
   formatBulanLabel,
+  formatInvoicePeriodLabel,
+  formatMasaAktif,
   formatRupiah,
   formatShortDateId,
   normalizeWaNumber,
@@ -109,18 +111,13 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
   const periodMonths =
     periodeTagihan && periodeTagihan.months.length > 0 ? periodeTagihan.months : [data.bulan];
   const displayBulan = periodMonths[periodMonths.length - 1] || data.bulan;
+  const cleanPeriodText = formatInvoicePeriodLabel(periodMonths, undefined, undefined, displayBulan);
+  const masaAktifText = formatMasaAktif(data.pelanggan.Tanggal_Jatuh_Tempo, displayBulan);
   const hasDateRange =
     Boolean(periodeTagihan?.startDate) && Boolean(periodeTagihan?.endDate);
-  const periodHeaderText = hasDateRange
-    ? `${formatShortDateId(periodeTagihan!.startDate)} – ${formatShortDateId(periodeTagihan!.endDate)}`
-    : `Periode ${formatBulanLabel(displayBulan)}`;
+  const periodHeaderText = cleanPeriodText;
   const csWa = normalizeWaNumber(data.isp.kontak);
-  const waConfirmPeriod =
-    periodMonths.length > 1
-      ? `${periodMonths.map((m) => formatBulanLabel(m)).join(', ')}${hasDateRange ? ` (${periodHeaderText})` : ''}`
-      : hasDateRange
-      ? `${formatBulanLabel(displayBulan)} (${periodHeaderText})`
-      : formatBulanLabel(displayBulan);
+  const waConfirmPeriod = cleanPeriodText;
   const waConfirmText = isPaid
     ? `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) mengonfirmasi invoice lunas periode ${formatBulanLabel(data.bulan)} (${data.pembayaran?.ID_Transaksi}).`
     : `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) ingin konfirmasi pembayaran tagihan internet periode ${waConfirmPeriod} sebesar ${formatRupiah(nominal)}.`;
@@ -194,13 +191,9 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
               </div>
 
               <div className="space-y-1 sm:text-right">
-                <div className="text-xs text-[var(--text-muted)]">
-                  {hasDateRange ? 'Rentang Periode & Jatuh Tempo' : 'Jatuh Tempo'}
-                </div>
-                <div className="text-sm font-semibold">
-                  Tanggal {data.pelanggan.Tanggal_Jatuh_Tempo} ({formatBulanLabel(displayBulan)})
-                </div>
-                {hasDateRange && (
+                <div className="text-xs text-[var(--text-muted)]">Masa Aktif s/d</div>
+                <div className="text-sm font-semibold">{masaAktifText}</div>
+                {hasDateRange && periodMonths.length === 1 && (
                   <div className="text-xs font-mono text-[var(--text-secondary)]">
                     {formatShortDateId(periodeTagihan!.startDate)} s/d{' '}
                     {formatShortDateId(periodeTagihan!.endDate)}
@@ -245,9 +238,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                       Layanan Internet {data.pelanggan.Paket_Internet}
                     </div>
                     <div className="text-xs text-[var(--text-muted)]">
-                      {hasDateRange
-                        ? `Periode ${formatShortDateId(periodeTagihan!.startDate)} s/d ${formatShortDateId(periodeTagihan!.endDate)}`
-                        : `Langganan bulanan periode ${formatBulanLabel(displayBulan)}`}
+                      Tagihan Bulan: {cleanPeriodText}
                     </div>
                   </div>
                   <div className="text-base font-bold font-mono tabular-nums">
