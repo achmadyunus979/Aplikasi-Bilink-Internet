@@ -6,9 +6,36 @@ let currentSource: AudioBufferSourceNode | null = null;
 let currentObjectUrl: string | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 
+interface QueuedAnnouncement {
+  text: string;
+  voiceName: AiVoiceName;
+  engine: 'gemini' | 'browser';
+  style?: string;
+}
+
+const announcementQueue: QueuedAnnouncement[] = [];
+let isProcessingQueue = false;
+let pendingBlockedAnnouncement: QueuedAnnouncement | null = null;
+
+function isAutoplayBlockedError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = String((err as Error)?.message || err).toLowerCase();
+  const name = String((err as Error)?.name || '').toLowerCase();
+  return (
+    name.includes('notallowed') ||
+    msg.includes('notallowed') ||
+    msg.includes('not-allowed') ||
+    msg.includes("user didn't interact") ||
+    msg.includes('autoplay') ||
+    msg.includes('gesture')
+  );
+}
+
 export function unlockAudioPlayback(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (AudioCtx) {
       if (!sharedAudioCtx) {
         sharedAudioCtx = new AudioCtx();
@@ -16,9 +43,33 @@ export function unlockAudioPlayback(): void {
       if (sharedAudioCtx.state === 'suspended') {
         void sharedAudioCtx.resume();
       }
+      // Prime Web Audio with a silent 1-sample buffer inside user gesture (critical on iOS/Android)
+      try {
+        const buffer = sharedAudioCtx.createBuffer(1, 1, 22050);
+        const source = sharedAudioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(sharedAudioCtx.destination);
+        source.start(0);
+      } catch {
+        // Ignore silent prime errors
+      }
     }
   } catch {
     // Ignore if AudioContext is unavailable
+  }
+
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+  } catch {
+    // Ignore speechSynthesis errors
+  }
+
+  if (pendingBlockedAnnouncement) {
+    const retryItem = pendingBlockedAnnouncement;
+    pendingBlockedAnnouncement = null;
+    enqueueAiAnnouncement(retryItem);
   }
 }
 
@@ -117,31 +168,33 @@ export async function playBase64Wav(
       if (sharedAudioCtx.state === 'suspended') {
         await sharedAudioCtx.resume();
       }
-      const ctxCopy = new Uint8Array(finalBytes.length);
-      ctxCopy.set(finalBytes);
-      const audioBuffer = await sharedAudioCtx.decodeAudioData(ctxCopy.buffer);
-      await new Promise<void>((resolve) => {
-        if (!sharedAudioCtx) {
-          onEnded?.();
-          resolve();
-          return;
-        }
-        const source = sharedAudioCtx.createBufferSource();
-        source.buffer = audioBuffer;
-        source.connect(sharedAudioCtx.destination);
-        currentSource = source;
-        source.onended = () => {
-          if (currentSource === source) {
-            currentSource = null;
+      if (sharedAudioCtx.state === 'running') {
+        const ctxCopy = new Uint8Array(finalBytes.length);
+        ctxCopy.set(finalBytes);
+        const audioBuffer = await sharedAudioCtx.decodeAudioData(ctxCopy.buffer);
+        await new Promise<void>((resolve) => {
+          if (!sharedAudioCtx) {
+            onEnded?.();
+            resolve();
+            return;
           }
-          onEnded?.();
-          resolve();
-        };
-        source.start(0);
-      });
-      return;
+          const source = sharedAudioCtx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.connect(sharedAudioCtx.destination);
+          currentSource = source;
+          source.onended = () => {
+            if (currentSource === source) {
+              currentSource = null;
+            }
+            onEnded?.();
+            resolve();
+          };
+          source.start(0);
+        });
+        return;
+      }
     } catch {
-      // Fall back to HTMLAudioElement below if decodeAudioData fails
+      // Fall back to HTMLAudioElement below if decodeAudioData or resume fails
     }
   }
 
@@ -250,21 +303,65 @@ export async function speakAiText(
   }
 }
 
+async function speakAnnouncementWithFallback(item: QueuedAnnouncement): Promise<void> {
+  try {
+    await speakAiText(item.text, item.voiceName, item.style, item.engine);
+    return;
+  } catch (primaryErr) {
+    if (isAutoplayBlockedError(primaryErr)) {
+      pendingBlockedAnnouncement = item;
+    }
+    if (item.engine === 'gemini') {
+      try {
+        await speakAiText(item.text, item.voiceName, undefined, 'browser');
+        pendingBlockedAnnouncement = null;
+      } catch (browserErr) {
+        if (isAutoplayBlockedError(browserErr) || isAutoplayBlockedError(primaryErr)) {
+          pendingBlockedAnnouncement = item;
+        }
+      }
+    }
+  }
+}
+
+async function processAnnouncementQueue(): Promise<void> {
+  if (isProcessingQueue) return;
+  isProcessingQueue = true;
+  try {
+    while (announcementQueue.length > 0) {
+      const nextItem = announcementQueue.shift();
+      if (!nextItem) continue;
+      await speakAnnouncementWithFallback(nextItem);
+    }
+  } finally {
+    isProcessingQueue = false;
+  }
+}
+
+export function enqueueAiAnnouncement(item: QueuedAnnouncement): void {
+  if (!item.text.trim()) return;
+  if (announcementQueue.length >= 4) {
+    announcementQueue.shift();
+  }
+  announcementQueue.push(item);
+  void processAnnouncementQueue();
+}
+
 export type AttendanceVoiceEvent = 'masuk' | 'izin' | 'sakit' | 'tugas_luar' | 'keluar';
 
 const handledAttendanceVoiceKeys = new Map<string, number>();
 
-function pruneHandledAttendanceKeys(now: number): void {
-  for (const [k, expiresAt] of handledAttendanceVoiceKeys.entries()) {
+function pruneMapEntries(map: Map<string, number>, now: number): void {
+  for (const [k, expiresAt] of map.entries()) {
     if (expiresAt <= now) {
-      handledAttendanceVoiceKeys.delete(k);
+      map.delete(k);
     }
   }
 }
 
 export function markAttendanceVoiceHandled(key: string, ttlMs = 30_000): void {
   const now = Date.now();
-  pruneHandledAttendanceKeys(now);
+  pruneMapEntries(handledAttendanceVoiceKeys, now);
   handledAttendanceVoiceKeys.set(key, now + ttlMs);
 }
 
@@ -274,7 +371,7 @@ export function unmarkAttendanceVoiceHandled(key: string): void {
 
 export function wasAttendanceVoiceHandled(key: string): boolean {
   const now = Date.now();
-  pruneHandledAttendanceKeys(now);
+  pruneMapEntries(handledAttendanceVoiceKeys, now);
   const exp = handledAttendanceVoiceKeys.get(key);
   return typeof exp === 'number' && exp > now;
 }
@@ -327,16 +424,90 @@ export async function speakAttendanceAnnouncement(
   engine: 'gemini' | 'browser' = 'gemini'
 ): Promise<void> {
   const style = 'Asisten resepsionis kantor ISP berbahasa Indonesia yang ramah, jelas, dan profesional';
-  try {
-    await speakAiText(text, voiceName, style, engine);
-  } catch {
-    if (engine === 'gemini') {
-      try {
-        await speakAiText(text, voiceName, undefined, 'browser');
-      } catch {
-        // Ignore browser speech errors when device blocks background autoplay
-      }
-    }
+  enqueueAiAnnouncement({ text, voiceName, engine, style });
+}
+
+const handledPaymentVoiceKeys = new Map<string, number>();
+const pendingLocalPaymentKeys = new Map<string, number>();
+
+function makePaymentPendingKey(idPelanggan: string, tanggalBayar: string): string {
+  return `${idPelanggan.trim()}::${tanggalBayar.trim().slice(0, 10)}`;
+}
+
+export function markPaymentCustomerPending(
+  idPelanggan: string,
+  tanggalBayar: string,
+  ttlMs = 20_000
+): void {
+  const now = Date.now();
+  pruneMapEntries(pendingLocalPaymentKeys, now);
+  pendingLocalPaymentKeys.set(makePaymentPendingKey(idPelanggan, tanggalBayar), now + ttlMs);
+}
+
+export function unmarkPaymentCustomerPending(idPelanggan: string, tanggalBayar: string): void {
+  pendingLocalPaymentKeys.delete(makePaymentPendingKey(idPelanggan, tanggalBayar));
+}
+
+export function isPaymentCustomerPending(idPelanggan: string, tanggalBayar: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(pendingLocalPaymentKeys, now);
+  const exp = pendingLocalPaymentKeys.get(makePaymentPendingKey(idPelanggan, tanggalBayar));
+  return typeof exp === 'number' && exp > now;
+}
+
+export function markPaymentVoiceHandled(trxIds: string[], ttlMs = 45_000): void {
+  const now = Date.now();
+  pruneMapEntries(handledPaymentVoiceKeys, now);
+  for (const id of trxIds) {
+    if (id) handledPaymentVoiceKeys.set(id, now + ttlMs);
   }
 }
 
+export function unmarkPaymentVoiceHandled(trxIds: string[]): void {
+  for (const id of trxIds) {
+    if (id) handledPaymentVoiceKeys.delete(id);
+  }
+}
+
+export function wasPaymentVoiceHandled(trxId: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(handledPaymentVoiceKeys, now);
+  const exp = handledPaymentVoiceKeys.get(trxId);
+  return typeof exp === 'number' && exp > now;
+}
+
+export function buildPaymentVoiceText(params: {
+  namaPelanggan: string;
+  totalNominal: number;
+  metodeBayar?: string;
+  monthCount?: number;
+  petugasPenerima?: string;
+  autoRecovered?: boolean;
+  isRemote?: boolean;
+}): string {
+  const nama = params.namaPelanggan.trim() || 'Pelanggan';
+  const count = Math.max(1, Number(params.monthCount) || 1);
+  const periodPhrase = count > 1 ? ` untuk ${count} bulan` : '';
+  const metode = params.metodeBayar ? ` via ${params.metodeBayar}` : '';
+  const nominal = Math.max(0, Math.round(Number(params.totalNominal) || 0));
+  const recoveredPhrase = params.autoRecovered
+    ? ' Layanan pelanggan otomatis diaktifkan kembali.'
+    : '';
+
+  if (params.isRemote) {
+    const petugas = params.petugasPenerima?.trim();
+    const petugasPhrase = petugas ? ` oleh ${petugas}` : '';
+    return `Perhatian, pembayaran baru dari ${nama}${periodPhrase} sebesar ${nominal} rupiah${metode}${petugasPhrase} telah diterima.`;
+  }
+
+  return `Pembayaran dari ${nama}${periodPhrase} sebesar ${nominal} rupiah${metode} telah diterima.${recoveredPhrase}`;
+}
+
+export async function speakPaymentAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten kasir ISP berbahasa Indonesia yang ramah, jelas, dan profesional';
+  enqueueAiAnnouncement({ text, voiceName, engine, style });
+}

@@ -36,13 +36,18 @@ import {
 } from './services/firestoreService.ts';
 import {
   buildAttendanceVoiceText,
+  buildPaymentVoiceText,
+  isPaymentCustomerPending,
   markAttendanceVoiceHandled,
+  markPaymentVoiceHandled,
   speakAiText,
   speakAttendanceAnnouncement,
+  speakPaymentAnnouncement,
   speakWithBrowserSpeech,
   stopAiAudio,
   unlockAudioPlayback,
   wasAttendanceVoiceHandled,
+  wasPaymentVoiceHandled,
   type AttendanceVoiceEvent,
 } from './utils/aiVoice.ts';
 import { buildShortInvoiceCode, getCurrentMonth, getTodayDate } from './utils/format.ts';
@@ -291,8 +296,11 @@ export default function App() {
         unlockAudioPlayback();
       }
     };
-    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
-    return () => window.removeEventListener('pointerdown', handleFirstInteraction);
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'click', 'keydown'];
+    events.forEach((evt) => window.addEventListener(evt, handleFirstInteraction, { passive: true }));
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, handleFirstInteraction));
+    };
   }, []);
 
   useEffect(() => {
@@ -496,7 +504,80 @@ export default function App() {
     if (!firebaseUser || !user || !activeWorkspaceUid) return;
     const uid = activeWorkspaceUid;
     const unsub1 = subscribePelanggan(uid, setPelangganList);
-    const unsub2 = subscribePembayaran(uid, setPembayaranList);
+    let pembayaranInitialized = false;
+    let prevPembayaranIds = new Set<string>();
+    const unsub2 = subscribePembayaran(uid, (nextList) => {
+      if (!pembayaranInitialized) {
+        pembayaranInitialized = true;
+        prevPembayaranIds = new Set(nextList.map((item) => item.ID_Transaksi));
+        setPembayaranList(nextList);
+        return;
+      }
+
+      const newPayments = nextList.filter((item) => !prevPembayaranIds.has(item.ID_Transaksi));
+      prevPembayaranIds = new Set(nextList.map((item) => item.ID_Transaksi));
+      setPembayaranList(nextList);
+
+      if (newPayments.length === 0) return;
+
+      const curSettings = settingsRef.current;
+      if (curSettings.AI_VOICE_ENABLED === 'false') return;
+
+      const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+      const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
+      const remoteGroups = new Map<
+        string,
+        {
+          trxIds: string[];
+          namaPelanggan: string;
+          totalNominal: number;
+          metodeBayar: string;
+          petugasPenerima: string;
+        }
+      >();
+
+      for (const p of newPayments) {
+        if (wasPaymentVoiceHandled(p.ID_Transaksi)) continue;
+        if (isPaymentCustomerPending(p.ID_Pelanggan, p.Tanggal_Bayar)) {
+          markPaymentVoiceHandled([p.ID_Transaksi]);
+          continue;
+        }
+        const groupKey = `${p.ID_Pelanggan}::${p.Tanggal_Bayar}::${p.Metode_Bayar}::${p.Petugas_Penerima}`;
+        const existing = remoteGroups.get(groupKey);
+        if (existing) {
+          existing.trxIds.push(p.ID_Transaksi);
+          existing.totalNominal += p.Nominal_Bayar;
+        } else {
+          remoteGroups.set(groupKey, {
+            trxIds: [p.ID_Transaksi],
+            namaPelanggan: p.Nama_Pelanggan,
+            totalNominal: p.Nominal_Bayar,
+            metodeBayar: p.Metode_Bayar,
+            petugasPenerima: p.Petugas_Penerima,
+          });
+        }
+      }
+
+      if (remoteGroups.size === 0) return;
+
+      for (const grp of remoteGroups.values()) {
+        markPaymentVoiceHandled(grp.trxIds);
+      }
+
+      const groupsToSpeak = Array.from(remoteGroups.values()).slice(0, 3);
+      for (const grp of groupsToSpeak) {
+        const text = buildPaymentVoiceText({
+          namaPelanggan: grp.namaPelanggan,
+          totalNominal: grp.totalNominal,
+          metodeBayar: grp.metodeBayar,
+          monthCount: grp.trxIds.length,
+          petugasPenerima: grp.petugasPenerima,
+          isRemote: true,
+        });
+        void speakPaymentAnnouncement(text, voiceName, engine);
+      }
+    });
     const unsub3 = subscribePengeluaran(uid, setPengeluaranList);
     const unsub4 = subscribePengaturan(uid, (map) => {
       const pendingPreLogin = pendingPreLoginThemeRef.current;
@@ -536,7 +617,9 @@ export default function App() {
         const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
 
         if (voiceEnabled) {
+          let queuedCount = 0;
           for (const rec of nextList) {
+            if (queuedCount >= 3) break;
             if (rec.Tanggal !== today) continue;
             const prev = prevAbsensiMap.get(rec.ID_Absensi);
 
@@ -559,7 +642,7 @@ export default function App() {
                   isRemote: true,
                 });
                 void speakAttendanceAnnouncement(text, voiceName, engine);
-                break;
+                queuedCount++;
               }
             } else if (!prev.Jam_Pulang && rec.Jam_Pulang) {
               const key = `keluar:${rec.ID_Absensi}`;
@@ -571,7 +654,7 @@ export default function App() {
                   isRemote: true,
                 });
                 void speakAttendanceAnnouncement(text, voiceName, engine);
-                break;
+                queuedCount++;
               }
             } else if (
               prev.Status_Kehadiran !== rec.Status_Kehadiran &&
@@ -594,7 +677,7 @@ export default function App() {
                   isRemote: true,
                 });
                 void speakAttendanceAnnouncement(text, voiceName, engine);
-                break;
+                queuedCount++;
               }
             }
           }

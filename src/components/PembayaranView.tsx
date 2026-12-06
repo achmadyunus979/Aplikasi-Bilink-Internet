@@ -12,7 +12,14 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { speakAiText, unlockAudioPlayback } from '../utils/aiVoice.ts';
+import {
+  buildPaymentVoiceText,
+  markPaymentCustomerPending,
+  markPaymentVoiceHandled,
+  speakAiText,
+  unmarkPaymentCustomerPending,
+  unlockAudioPlayback,
+} from '../utils/aiVoice.ts';
 import {
   createMultiMonthPembayaranDoc,
   deletePembayaranDoc,
@@ -309,6 +316,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     e.preventDefault();
     if (!selectedCustomer || paidConflicts.length > 0 || submitting) return;
     unlockAudioPlayback();
+    markPaymentCustomerPending(selectedCustomer.ID_Pelanggan, tanggalBayar);
     setSubmitting(true);
     setFeedback(null);
 
@@ -328,6 +336,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
           Catatan: catatan,
         }
       );
+
+      markPaymentVoiceHandled(res.transactions.map((t) => t.ID_Transaksi));
+      unmarkPaymentCustomerPending(selectedCustomer.ID_Pelanggan, tanggalBayar);
 
       const firstTrx = res.transactions[0];
       const lastTrx = res.transactions[res.transactions.length - 1];
@@ -368,12 +379,15 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       setReceiptItems(res.transactions);
       setMonthCount(1);
 
-      if (settings.AI_VOICE_ENABLED === 'true') {
-        const periodPhrase =
-          res.transactions.length > 1 ? ` untuk ${res.transactions.length} bulan` : '';
-        const voiceMsg = `Pembayaran dari ${firstTrx.Nama_Pelanggan}${periodPhrase} sebesar ${res.totalNominal} rupiah via ${firstTrx.Metode_Bayar} telah diterima.${
-          res.statusAutoRecovered ? ' Layanan pelanggan otomatis diaktifkan kembali.' : ''
-        }`;
+      if (settings.AI_VOICE_ENABLED !== 'false') {
+        const voiceMsg = buildPaymentVoiceText({
+          namaPelanggan: firstTrx.Nama_Pelanggan,
+          totalNominal: res.totalNominal,
+          metodeBayar: firstTrx.Metode_Bayar,
+          monthCount: res.transactions.length,
+          autoRecovered: res.statusAutoRecovered,
+          isRemote: false,
+        });
         const preferredEngine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
         speakAiText(
           voiceMsg,
@@ -401,6 +415,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         });
       }
     } catch (err) {
+      unmarkPaymentCustomerPending(selectedCustomer.ID_Pelanggan, tanggalBayar);
       setFeedback({ type: 'error', text: (err as Error).message });
     } finally {
       setSubmitting(false);
