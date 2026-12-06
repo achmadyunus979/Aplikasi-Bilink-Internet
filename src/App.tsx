@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   BarChart3,
+  Camera,
   ChevronDown,
   CreditCard,
   LayoutDashboard,
@@ -23,6 +24,7 @@ import {
   checkWorkspaceHasStaff,
   ensureWorkspaceSeeded,
   listAccessibleWorkspaces,
+  subscribeAbsensi,
   subscribePelanggan,
   subscribePembayaran,
   subscribePengaturan,
@@ -45,6 +47,7 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { PembayaranView } from './components/PembayaranView.tsx';
 import { TagihanWaView } from './components/TagihanWaView.tsx';
 import { PelangganView } from './components/PelangganView.tsx';
+import { AbsensiView } from './components/AbsensiView.tsx';
 import { PengeluaranLaporanView } from './components/PengeluaranLaporanView.tsx';
 import { PengaturanView } from './components/PengaturanView.tsx';
 import { PetugasView } from './components/PetugasView.tsx';
@@ -52,6 +55,7 @@ import { ResetView } from './components/ResetView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type {
+  AbsensiRecord,
   Pelanggan,
   Pembayaran,
   Pengeluaran,
@@ -67,6 +71,7 @@ type NavKey =
   | 'pembayaran'
   | 'tagihan'
   | 'pelanggan'
+  | 'absensi'
   | 'petugas'
   | 'keuangan'
   | 'laporan'
@@ -108,6 +113,7 @@ const VALID_NAV_KEYS: NavKey[] = [
   'pembayaran',
   'tagihan',
   'pelanggan',
+  'absensi',
   'petugas',
   'keuangan',
   'laporan',
@@ -238,7 +244,9 @@ export default function App() {
   const [pelangganList, setPelangganList] = useState<Pelanggan[]>([]);
   const [pembayaranList, setPembayaranList] = useState<Pembayaran[]>([]);
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
+  const [absensiList, setAbsensiList] = useState<AbsensiRecord[]>([]);
   const [staffUsers, setStaffUsers] = useState<UserAccount[]>([]);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [settings, setSettings] = useState<Partial<SettingsMap>>({
     NAMA_ISP: 'NetBill Pro',
     THEME_MODE: 'dark',
@@ -266,6 +274,12 @@ export default function App() {
   const [preselectedCustomer, setPreselectedCustomer] = useState<Pelanggan | null>(null);
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   useEffect(() => {
     if (!logoutMenuOpen) return;
@@ -392,6 +406,7 @@ export default function App() {
         setPelangganList([]);
         setPembayaranList([]);
         setPengeluaranList([]);
+        setAbsensiList([]);
         setStaffUsers([]);
         setAuthReady(true);
         return;
@@ -481,6 +496,7 @@ export default function App() {
       }
     });
     const unsub5 = subscribeStaffUsers(uid, setStaffUsers);
+    const unsub6 = subscribeAbsensi(uid, setAbsensiList);
 
     return () => {
       unsub1();
@@ -488,6 +504,7 @@ export default function App() {
       unsub3();
       unsub4();
       unsub5();
+      unsub6();
     };
   }, [firebaseUser?.uid, user?.ID_User, activeWorkspaceUid]);
 
@@ -680,6 +697,7 @@ export default function App() {
     setPelangganList([]);
     setPembayaranList([]);
     setPengeluaranList([]);
+    setAbsensiList([]);
     setStaffUsers([]);
     setSelectedWorkspaceUid(nextUid);
     setActiveNav('dashboard');
@@ -727,6 +745,7 @@ export default function App() {
       { key: 'pembayaran', label: 'Pembayaran', icon: CreditCard, roles: ['Admin', 'Kasir'] },
       { key: 'tagihan', label: 'Tagihan WA', icon: MessageCircle, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'pelanggan', label: 'Pelanggan', icon: Users, roles: ['Admin', 'Teknisi'] },
+      { key: 'absensi', label: 'Absensi', icon: Camera, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'petugas', label: 'Username Petugas', icon: UserCog, roles: ['Admin'] },
       { key: 'keuangan', label: 'Keuangan', icon: Wallet, roles: ['Admin'] },
       { key: 'laporan', label: 'Laporan', icon: BarChart3, roles: ['Admin'] },
@@ -970,6 +989,22 @@ export default function App() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
+        {gmpQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
         <header className="h-14 border-b border-[var(--border-hairline)] app-surface px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1200,6 +1235,16 @@ export default function App() {
             />
           )}
 
+          {activeNav === 'absensi' && (
+            <AbsensiView
+              ownerUid={ownerUid}
+              currentUser={user}
+              staffUsers={staffUsers}
+              absensiList={absensiList}
+              settings={settings}
+            />
+          )}
+
           {activeNav === 'petugas' && user.Role === 'Admin' && (
             <PetugasView
               ownerUid={ownerUid}
@@ -1266,6 +1311,7 @@ export default function App() {
                 setPelangganList([]);
                 setPembayaranList([]);
                 setPengeluaranList([]);
+                setAbsensiList([]);
                 setPreselectedCustomer(null);
                 const freshMonth = getCurrentMonth();
                 setBulan(freshMonth);

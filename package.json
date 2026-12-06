@@ -16,6 +16,7 @@
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/better-sqlite3": "^9.6.0",
+    "@vis.gl/react-google-maps": "^1.10.2",
     "@vitejs/plugin-react": "^6.1.1",
     "better-sqlite3": "^13.2.0",
     "chart.js": "^4.6.2",

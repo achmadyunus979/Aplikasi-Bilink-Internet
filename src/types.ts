@@ -6,6 +6,8 @@ export type ThemeMode = 'dark' | 'light' | 'glass';
 export type AiVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
 export type ThermalPaperWidth = '58mm' | '80mm';
 export type ThermalPrintMode = 'bluetooth' | 'browser';
+export type AttendanceStatus = 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' | 'Tugas Luar';
+export type AttendanceLocationMode = 'wajib' | 'bebas';
 
 export interface UserAccount {
   ID_User: string;
@@ -89,7 +91,38 @@ export interface SettingsMap {
   THERMAL_BT_CHAR_UUID: string;
   THERMAL_AUTO_PRINT: string;
   THERMAL_FOOTER: string;
+  ABSENSI_JAM_MASUK: string;
+  ABSENSI_JAM_PULANG: string;
+  ABSENSI_TOLERANSI_MENIT: string;
+  ABSENSI_LOKASI_MODE: string;
+  ABSENSI_LOKASI_NAMA: string;
+  ABSENSI_LOKASI_LAT: string;
+  ABSENSI_LOKASI_LNG: string;
+  ABSENSI_RADIUS_METER: string;
+  ABSENSI_BEBAS_LOKASI_USERS: string;
   [key: string]: string;
+}
+
+export interface AbsensiRecord {
+  ID_Absensi: string;
+  Tanggal: string;
+  ID_User: string;
+  Nama_Karyawan: string;
+  Role: UserRole;
+  Status_Kehadiran: AttendanceStatus;
+  Jam_Masuk: string;
+  Foto_Masuk: string;
+  Lat_Masuk: number;
+  Lng_Masuk: number;
+  Jarak_Masuk_Meter: number;
+  Lokasi_Mode_Masuk: AttendanceLocationMode;
+  Terlambat_Menit: number;
+  Jam_Pulang: string;
+  Foto_Pulang: string;
+  Lat_Pulang: number;
+  Lng_Pulang: number;
+  Jarak_Pulang_Meter: number;
+  Catatan: string;
 }
 
 export interface DashboardOverdueItem {

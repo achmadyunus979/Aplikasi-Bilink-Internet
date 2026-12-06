@@ -26,6 +26,9 @@ import {
   parseBankList,
 } from '../utils/format.ts';
 import type {
+  AbsensiRecord,
+  AttendanceLocationMode,
+  AttendanceStatus,
   DashboardOverdueItem,
   DashboardSummary,
   Pelanggan,
@@ -81,6 +84,15 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
   ['THERMAL_BT_CHAR_UUID', ''],
   ['THERMAL_AUTO_PRINT', 'false'],
   ['THERMAL_FOOTER', 'Terima kasih atas kepercayaan Anda. Simpan struk ini sebagai bukti sah.'],
+  ['ABSENSI_JAM_MASUK', '08:00'],
+  ['ABSENSI_JAM_PULANG', '17:00'],
+  ['ABSENSI_TOLERANSI_MENIT', '15'],
+  ['ABSENSI_LOKASI_MODE', 'bebas'],
+  ['ABSENSI_LOKASI_NAMA', 'Kantor Pusat'],
+  ['ABSENSI_LOKASI_LAT', ''],
+  ['ABSENSI_LOKASI_LNG', ''],
+  ['ABSENSI_RADIUS_METER', '100'],
+  ['ABSENSI_BEBAS_LOKASI_USERS', '[]'],
 ];
 
 // Client-side PBKDF2-SHA256 password hashing for custom username accounts
@@ -248,7 +260,7 @@ async function replicateAllowedEmailsToSubcollections(
   ownerUid: string,
   allowedEmails: string[]
 ): Promise<void> {
-  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan'] as const;
+  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi'] as const;
   const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran'] as const;
 
   const ops: Array<{ ref: ReturnType<typeof doc>; withUpdatedAt: boolean }> = [];
@@ -1055,6 +1067,51 @@ export function subscribeStaffUsers(
   );
 }
 
+export function subscribeAbsensi(
+  ownerUid: string,
+  cb: (list: AbsensiRecord[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/absensi`;
+  const q = buildMemberListQuery(ownerUid, 'absensi');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: AbsensiRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Absensi: String(d.idAbsensi || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          ID_User: String(d.idUser || ''),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Role: d.role as UserRole,
+          Status_Kehadiran: d.statusKehadiran as AttendanceStatus,
+          Jam_Masuk: String(d.jamMasuk || ''),
+          Foto_Masuk: String(d.fotoMasuk || ''),
+          Lat_Masuk: Number(d.latMasuk) || 0,
+          Lng_Masuk: Number(d.lngMasuk) || 0,
+          Jarak_Masuk_Meter: Number(d.jarakMasukMeter) || 0,
+          Lokasi_Mode_Masuk: (d.lokasiModeMasuk === 'wajib' ? 'wajib' : 'bebas') as AttendanceLocationMode,
+          Terlambat_Menit: Number(d.terlambatMenit) || 0,
+          Jam_Pulang: String(d.jamPulang || ''),
+          Foto_Pulang: String(d.fotoPulang || ''),
+          Lat_Pulang: Number(d.latPulang) || 0,
+          Lng_Pulang: Number(d.lngPulang) || 0,
+          Jarak_Pulang_Meter: Number(d.jarakPulangMeter) || 0,
+          Catatan: String(d.catatan || ''),
+        };
+      });
+      list.sort(
+        (a, b) =>
+          b.Tanggal.localeCompare(a.Tanggal) ||
+          b.Jam_Masuk.localeCompare(a.Jam_Masuk) ||
+          a.Nama_Karyawan.localeCompare(b.Nama_Karyawan)
+      );
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
 // ---------- COMPUTE DASHBOARD FROM REALTIME DATA ----------
 export function computeDashboardSummary(
   bulan: string,
@@ -1792,6 +1849,193 @@ export async function deleteStaffDoc(ownerUid: string, idUser: string): Promise<
   }
 }
 
+function clampLat(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(-90, Math.min(90, val));
+}
+
+function clampLng(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(-180, Math.min(180, val));
+}
+
+export async function createAbsensiMasukDoc(
+  ownerUid: string,
+  input: {
+    Tanggal: string;
+    ID_User: string;
+    Nama_Karyawan: string;
+    Role: UserRole;
+    Status_Kehadiran: AttendanceStatus;
+    Jam_Masuk: string;
+    Foto_Masuk: string;
+    Lat_Masuk: number;
+    Lng_Masuk: number;
+    Jarak_Masuk_Meter: number;
+    Lokasi_Mode_Masuk: AttendanceLocationMode;
+    Terlambat_Menit: number;
+    Catatan: string;
+  }
+): Promise<AbsensiRecord> {
+  const tanggal = cleanStr(input.Tanggal, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+    throw new Error('Format tanggal absensi harus YYYY-MM-DD.');
+  }
+  const idUser = cleanId(input.ID_User, 64);
+  if (!idUser) {
+    throw new Error('ID karyawan tidak valid.');
+  }
+  const idAbsensi = cleanId(`${tanggal}_${idUser}`, 80);
+  const path = `workspaces/${ownerUid}/absensi/${idAbsensi}`;
+  const ref = doc(db, 'workspaces', ownerUid, 'absensi', idAbsensi);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      throw new Error('Anda sudah melakukan absensi masuk hari ini.');
+    }
+
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const jamMasukClean = /^\d{2}:\d{2}$/.test(input.Jam_Masuk) ? input.Jam_Masuk : '';
+    const statusValid: AttendanceStatus = ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'].includes(
+      input.Status_Kehadiran
+    )
+      ? input.Status_Kehadiran
+      : 'Hadir';
+    const roleValid: UserRole = ['Admin', 'Kasir', 'Teknisi'].includes(input.Role)
+      ? input.Role
+      : 'Kasir';
+    const modeValid: AttendanceLocationMode = input.Lokasi_Mode_Masuk === 'wajib' ? 'wajib' : 'bebas';
+    const latMasuk = clampLat(Number(input.Lat_Masuk) || 0);
+    const lngMasuk = clampLng(Number(input.Lng_Masuk) || 0);
+    const jarakMasukMeter = Math.max(0, Math.round(Number(input.Jarak_Masuk_Meter) || 0));
+    const terlambatMenit = Math.max(0, Math.round(Number(input.Terlambat_Menit) || 0));
+    const fotoMasuk = String(input.Foto_Masuk || '').slice(0, 300000);
+    const namaKaryawan = cleanStr(input.Nama_Karyawan || idUser, 120) || 'Karyawan';
+    const catatan = cleanStr(input.Catatan, 300);
+
+    await setDoc(ref, {
+      idAbsensi,
+      tanggal,
+      idUser,
+      namaKaryawan,
+      role: roleValid,
+      statusKehadiran: statusValid,
+      jamMasuk: jamMasukClean,
+      fotoMasuk,
+      latMasuk,
+      lngMasuk,
+      jarakMasukMeter,
+      lokasiModeMasuk: modeValid,
+      terlambatMenit,
+      jamPulang: '',
+      fotoPulang: '',
+      latPulang: 0,
+      lngPulang: 0,
+      jarakPulangMeter: 0,
+      catatan,
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      ID_Absensi: idAbsensi,
+      Tanggal: tanggal,
+      ID_User: idUser,
+      Nama_Karyawan: namaKaryawan,
+      Role: roleValid,
+      Status_Kehadiran: statusValid,
+      Jam_Masuk: jamMasukClean,
+      Foto_Masuk: fotoMasuk,
+      Lat_Masuk: latMasuk,
+      Lng_Masuk: lngMasuk,
+      Jarak_Masuk_Meter: jarakMasukMeter,
+      Lokasi_Mode_Masuk: modeValid,
+      Terlambat_Menit: terlambatMenit,
+      Jam_Pulang: '',
+      Foto_Pulang: '',
+      Lat_Pulang: 0,
+      Lng_Pulang: 0,
+      Jarak_Pulang_Meter: 0,
+      Catatan: catatan,
+    };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('sudah melakukan absensi') ||
+        err.message.includes('Format tanggal') ||
+        err.message.includes('ID karyawan'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAbsensiPulangDoc(
+  ownerUid: string,
+  idAbsensi: string,
+  input: {
+    Jam_Pulang: string;
+    Foto_Pulang: string;
+    Lat_Pulang: number;
+    Lng_Pulang: number;
+    Jarak_Pulang_Meter: number;
+    Catatan?: string;
+  }
+): Promise<void> {
+  const cleanAbsensiId = cleanId(idAbsensi, 80);
+  const jamPulang = cleanStr(input.Jam_Pulang, 8);
+  if (!/^\d{2}:\d{2}$/.test(jamPulang)) {
+    throw new Error('Format jam pulang harus HH:mm.');
+  }
+  const path = `workspaces/${ownerUid}/absensi/${cleanAbsensiId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId), {
+      jamPulang,
+      fotoPulang: String(input.Foto_Pulang || '').slice(0, 300000),
+      latPulang: clampLat(Number(input.Lat_Pulang) || 0),
+      lngPulang: clampLng(Number(input.Lng_Pulang) || 0),
+      jarakPulangMeter: Math.max(0, Math.round(Number(input.Jarak_Pulang_Meter) || 0)),
+      catatan: cleanStr(input.Catatan ?? '', 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateAbsensiStatusDoc(
+  ownerUid: string,
+  idAbsensi: string,
+  statusKehadiran: AttendanceStatus,
+  catatan: string
+): Promise<void> {
+  const cleanAbsensiId = cleanId(idAbsensi, 80);
+  const path = `workspaces/${ownerUid}/absensi/${cleanAbsensiId}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId), {
+      statusKehadiran,
+      catatan: cleanStr(catatan, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAbsensiDoc(ownerUid: string, idAbsensi: string): Promise<void> {
+  const cleanAbsensiId = cleanId(idAbsensi, 80);
+  const path = `workspaces/${ownerUid}/absensi/${cleanAbsensiId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function getPublicInvoiceByIdFromFirestore(
   rawInvoiceId: string
 ): Promise<PublicInvoiceData | null> {
@@ -2081,6 +2325,7 @@ export async function resetWorkspaceToFreshDoc(
   deletedPembayaran: number;
   deletedPengeluaran: number;
   deletedStaff: number;
+  deletedAbsensi: number;
   deletedPublicInvoices: number;
 }> {
   if (String(passcode || '').trim() !== APP_RESET_PASSCODE) {
@@ -2089,11 +2334,12 @@ export async function resetWorkspaceToFreshDoc(
 
   const path = `workspaces/${ownerUid}`;
   try {
-    const [custSnap, paySnap, expSnap, staffSnap] = await Promise.all([
+    const [custSnap, paySnap, expSnap, staffSnap, absensiSnap] = await Promise.all([
       getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
       getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
       getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
       getDocs(buildMemberListQuery(ownerUid, 'staff')),
+      getDocs(buildMemberListQuery(ownerUid, 'absensi')),
     ]);
 
     const currentYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
@@ -2142,6 +2388,7 @@ export async function resetWorkspaceToFreshDoc(
       ...custSnap.docs.map((d) => d.ref),
       ...paySnap.docs.map((d) => d.ref),
       ...expSnap.docs.map((d) => d.ref),
+      ...absensiSnap.docs.map((d) => d.ref),
       ...publicRefsToDelete,
       ...staffRefsToDelete,
     ];
@@ -2178,6 +2425,7 @@ export async function resetWorkspaceToFreshDoc(
       deletedPembayaran: paySnap.size,
       deletedPengeluaran: expSnap.size,
       deletedStaff: staffRefsToDelete.length,
+      deletedAbsensi: absensiSnap.size,
       deletedPublicInvoices: publicRefsToDelete.length,
     };
   } catch (err) {

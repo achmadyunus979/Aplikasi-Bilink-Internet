@@ -158,6 +158,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAbsensi(data, ownerUid, absensiId) {
+      return data.keys().hasAll(['idAbsensi', 'tanggal', 'idUser', 'namaKaryawan', 'role', 'statusKehadiran', 'jamMasuk', 'fotoMasuk', 'latMasuk', 'lngMasuk', 'jarakMasukMeter', 'lokasiModeMasuk', 'terlambatMenit', 'jamPulang', 'fotoPulang', 'latPulang', 'lngPulang', 'jarakPulangMeter', 'catatan', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['idAbsensi', 'tanggal', 'idUser', 'namaKaryawan', 'role', 'statusKehadiran', 'jamMasuk', 'fotoMasuk', 'latMasuk', 'lngMasuk', 'jarakMasukMeter', 'lokasiModeMasuk', 'terlambatMenit', 'jamPulang', 'fotoPulang', 'latPulang', 'lngPulang', 'jarakPulangMeter', 'catatan', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.idAbsensi is string && data.idAbsensi == absensiId && data.idAbsensi.size() >= 10 && data.idAbsensi.size() <= 80 && data.idAbsensi.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.tanggal is string && data.tanggal.size() == 10 && data.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.idUser is string && data.idUser.size() >= 1 && data.idUser.size() <= 64 && data.idUser.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.namaKaryawan is string && data.namaKaryawan.size() >= 1 && data.namaKaryawan.size() <= 120
+        && data.role in ['Admin', 'Kasir', 'Teknisi']
+        && data.statusKehadiran in ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar']
+        && data.jamMasuk is string && data.jamMasuk.size() <= 8 && (data.jamMasuk == '' || data.jamMasuk.matches('^\\d{2}:\\d{2}$'))
+        && data.fotoMasuk is string && data.fotoMasuk.size() <= 300000
+        && data.latMasuk is number && data.latMasuk >= -90 && data.latMasuk <= 90
+        && data.lngMasuk is number && data.lngMasuk >= -180 && data.lngMasuk <= 180
+        && data.jarakMasukMeter is number && data.jarakMasukMeter >= 0
+        && data.lokasiModeMasuk in ['wajib', 'bebas']
+        && data.terlambatMenit is int && data.terlambatMenit >= 0
+        && data.jamPulang is string && data.jamPulang.size() <= 8 && (data.jamPulang == '' || data.jamPulang.matches('^\\d{2}:\\d{2}$'))
+        && data.fotoPulang is string && data.fotoPulang.size() <= 300000
+        && data.latPulang is number && data.latPulang >= -90 && data.latPulang <= 90
+        && data.lngPulang is number && data.lngPulang >= -180 && data.lngPulang <= 180
+        && data.jarakPulangMeter is number && data.jarakPulangMeter >= 0
+        && data.catatan is string && data.catatan.size() <= 300
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidPublicInvoice(data, invoiceId) {
       return data.keys().hasAll(['invoiceId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'bulan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt'])
         && data.keys().hasOnly(['invoiceId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'bulan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt'])
@@ -395,6 +423,49 @@ service cloud.firestore {
             )
           );
         allow delete: if false;
+      }
+
+      match /absensi/{absensiId} {
+        allow get: if isValidId(ownerUid) && isValidId(absensiId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(absensiId)
+          && workspaceExists(ownerUid)
+          && isValidAbsensi(incoming(), ownerUid, absensiId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(absensiId)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidAbsensi(incoming(), ownerUid, absensiId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idAbsensi == existing().idAbsensi
+          && incoming().tanggal == existing().tanggal
+          && incoming().idUser == existing().idUser
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+          && (
+            (
+              existing().jamPulang == ''
+              && incoming().jamPulang != ''
+              && incoming().diff(existing()).affectedKeys().hasOnly(['jamPulang', 'fotoPulang', 'latPulang', 'lngPulang', 'jarakPulangMeter', 'catatan', 'updatedAt'])
+            )
+            || incoming().diff(existing()).affectedKeys().hasOnly(['statusKehadiran', 'catatan', 'updatedAt'])
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(ownerUid) && isValidId(absensiId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
       }
     }
 

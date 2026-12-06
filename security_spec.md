@@ -7,6 +7,7 @@
 4. Subcollection `allow list` queries strictly evaluate `resource.data` (`ownerUid == request.auth.uid` or `request.auth.token.email.lower() in resource.data.allowedEmails`) with zero `get()`/`exists()` calls inside `allow list`.
 5. `ownerUid` and `createdAt` remain immutable on update; `createdAt` / `updatedAt` are strictly validated against `request.time`.
 6. Public invoices in `/publicInvoices/{invoiceId}` allow only single-document `get` (`allow list: if false`) and exclude customer PII (`noWa`, `alamat`).
+7. Employee attendance records in `/workspaces/{ownerUid}/absensi/{absensiId}` are scoped strictly to verified workspace members, keep `idAbsensi`, `tanggal`, `idUser`, `ownerUid`, and `createdAt` immutable, and enforce coordinate/string/photo size bounds.
 
 ## 2. Adversarial Payloads Checked
 1. Unauthenticated read/write to `/workspaces/{ownerUid}/pelanggan/{id}` -> `PERMISSION_DENIED`.
@@ -15,9 +16,9 @@
 4. Invited Email B attempting to modify `allowedEmails` on `/workspaces/{uidA}` -> `PERMISSION_DENIED`.
 5. Invited Email B attempting to strip `ownerEmail` out of `allowedEmails` when creating a `pelanggan` doc -> `PERMISSION_DENIED` (`incoming().allowedEmails == workspace.allowedEmails`).
 6. Owner attempting to inject >10 emails or non-string items into `allowedEmails` -> `PERMISSION_DENIED`.
-7. Ghost field injection (`isAdmin: true`) on `staff` or `pelanggan` create -> rejected by `keys().hasOnly(...)`.
+7. Ghost field injection (`isAdmin: true`) on `staff`, `pelanggan`, or `absensi` create -> rejected by `keys().hasOnly(...)`.
 8. Client-forged `createdAt` or `updatedAt` timestamp != `request.time` -> `PERMISSION_DENIED`.
-9. Mutating `ownerUid` on update -> `PERMISSION_DENIED`.
-10. Oversized string (> maxLength) in `nama`, `alamat`, or `idPelanggan` -> `PERMISSION_DENIED`.
-11. Invalid `tanggalJatuhTempo` (`0` or `35`) or negative `nominal` -> `PERMISSION_DENIED`.
+9. Mutating `ownerUid` or `idUser` on `absensi` update -> `PERMISSION_DENIED`.
+10. Oversized string (> maxLength) in `nama`, `alamat`, `idPelanggan`, or `fotoMasuk` -> `PERMISSION_DENIED`.
+11. Invalid `tanggalJatuhTempo` (`0` or `35`), negative `nominal`, or out-of-range GPS lat/lng (`latMasuk > 90`) -> `PERMISSION_DENIED`.
 12. Listing `/publicInvoices` collection to scrape customer invoices -> `PERMISSION_DENIED`.

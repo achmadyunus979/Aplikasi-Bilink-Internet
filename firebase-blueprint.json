@@ -134,6 +134,37 @@
       },
       "required": ["invoiceId", "ownerUid", "idPelanggan", "namaPelanggan", "paketInternet", "tanggalJatuhTempo", "statusLayanan", "bulan", "nominal", "statusBayar", "idTransaksi", "tanggalBayar", "metodeBayar", "ispNama", "ispAlamat", "ispKontak", "infoRekening", "daftarBank", "qrisImage", "updatedAt"]
     },
+    "AbsensiDoc": {
+      "title": "AbsensiDoc",
+      "description": "Daily employee attendance record with live camera selfie and GPS verification",
+      "type": "object",
+      "properties": {
+        "idAbsensi": { "type": "string", "minLength": 10, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggal": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "idUser": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaKaryawan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Kasir", "Teknisi"] },
+        "statusKehadiran": { "type": "string", "enum": ["Hadir", "Terlambat", "Izin", "Sakit", "Tugas Luar"] },
+        "jamMasuk": { "type": "string", "maxLength": 8, "pattern": "^(\\d{2}:\\d{2})?$" },
+        "fotoMasuk": { "type": "string", "maxLength": 300000 },
+        "latMasuk": { "type": "number" },
+        "lngMasuk": { "type": "number" },
+        "jarakMasukMeter": { "type": "number" },
+        "lokasiModeMasuk": { "type": "string", "enum": ["wajib", "bebas"] },
+        "terlambatMenit": { "type": "integer" },
+        "jamPulang": { "type": "string", "maxLength": 8, "pattern": "^(\\d{2}:\\d{2})?$" },
+        "fotoPulang": { "type": "string", "maxLength": 300000 },
+        "latPulang": { "type": "number" },
+        "lngPulang": { "type": "number" },
+        "jarakPulangMeter": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idAbsensi", "tanggal", "idUser", "namaKaryawan", "role", "statusKehadiran", "jamMasuk", "fotoMasuk", "latMasuk", "lngMasuk", "jarakMasukMeter", "lokasiModeMasuk", "terlambatMenit", "jamPulang", "fotoPulang", "latPulang", "lngPulang", "jarakPulangMeter", "catatan", "ownerUid", "allowedEmails", "createdAt", "updatedAt"]
+    },
     "TestConnection": {
       "title": "TestConnection",
       "description": "Non-sensitive connectivity check document",
@@ -171,6 +202,10 @@
     "/workspaces/{ownerUid}/pengaturan/{settingKey}": {
       "schema": { "$ref": "#/entities/PengaturanDoc" },
       "description": "Workspace configuration entries"
+    },
+    "/workspaces/{ownerUid}/absensi/{absensiId}": {
+      "schema": { "$ref": "#/entities/AbsensiDoc" },
+      "description": "Employee daily attendance records with camera photo and GPS coordinates"
     },
     "/publicInvoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/PublicInvoiceDoc" },

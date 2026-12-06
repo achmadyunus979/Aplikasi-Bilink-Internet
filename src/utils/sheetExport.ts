@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import type { Pelanggan, Pembayaran, Pengeluaran } from '../types.ts';
+import type { AbsensiRecord, Pelanggan, Pembayaran, Pengeluaran } from '../types.ts';
 
 export interface FiveSheetPayload {
   Users: Array<Record<string, unknown>>;
@@ -74,6 +74,33 @@ export function exportLaporanRekapExcel(
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(transaksi), 'Detail_Pembayaran');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pengeluaran), 'Detail_Pengeluaran');
   XLSX.writeFile(wb, `Laporan_NetBill_${bulan}.xlsx`);
+}
+
+export function exportAbsensiExcel(periodLabel: string, records: AbsensiRecord[]): void {
+  const rows = records.map((r) => ({
+    Tanggal: r.Tanggal,
+    ID_User: r.ID_User,
+    Nama_Karyawan: r.Nama_Karyawan,
+    Jabatan: r.Role,
+    Status_Kehadiran: r.Status_Kehadiran,
+    Jam_Masuk: r.Jam_Masuk || '-',
+    Terlambat_Menit: r.Terlambat_Menit,
+    Mode_Lokasi: r.Lokasi_Mode_Masuk === 'wajib' ? 'Wajib Geofence' : 'Bebas Lokasi',
+    Jarak_Masuk_Meter: r.Jarak_Masuk_Meter,
+    Koordinat_Masuk: r.Lat_Masuk && r.Lng_Masuk ? `${r.Lat_Masuk},${r.Lng_Masuk}` : '-',
+    Jam_Pulang: r.Jam_Pulang || '-',
+    Jarak_Pulang_Meter: r.Jarak_Pulang_Meter,
+    Koordinat_Pulang: r.Lat_Pulang && r.Lng_Pulang ? `${r.Lat_Pulang},${r.Lng_Pulang}` : '-',
+    Catatan: r.Catatan || '-',
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Keterangan: 'Belum ada data absensi' }]),
+    'Rekap_Absensi'
+  );
+  const safeLabel = (periodLabel || new Date().toISOString().slice(0, 7)).replace(/[^a-zA-Z0-9_\-]/g, '_');
+  XLSX.writeFile(wb, `Rekap_Absensi_${safeLabel}.xlsx`);
 }
 
 export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheetPayload>> {
