@@ -1218,6 +1218,7 @@ export default function App() {
               allExpenses={pengeluaranList}
               allTransactions={pembayaranList}
               customers={pelangganList}
+              settings={settings}
             />
           )}
 
@@ -1230,6 +1231,7 @@ export default function App() {
               allExpenses={pengeluaranList}
               allTransactions={pembayaranList}
               customers={pelangganList}
+              settings={settings}
             />
           )}
 

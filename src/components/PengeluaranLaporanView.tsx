@@ -8,9 +8,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import { createPengeluaranDoc, deletePengeluaranDoc } from '../services/firestoreService.ts';
-import { formatBulanLabel, formatRupiah, getTodayDate } from '../utils/format.ts';
+import {
+  formatBulanLabel,
+  formatRupiah,
+  formatShortDateId,
+  getTodayDate,
+  parseBankList,
+} from '../utils/format.ts';
 import { exportLaporanRekapExcel } from '../utils/sheetExport.ts';
-import type { Pelanggan, Pembayaran, Pengeluaran } from '../types.ts';
+import type { Pelanggan, Pembayaran, Pengeluaran, SettingsMap } from '../types.ts';
 
 interface PengeluaranLaporanViewProps {
   ownerUid: string;
@@ -20,6 +26,7 @@ interface PengeluaranLaporanViewProps {
   allExpenses: Pengeluaran[];
   allTransactions: Pembayaran[];
   customers?: Pelanggan[];
+  settings?: Partial<SettingsMap>;
 }
 
 const EXPENSE_CATEGORIES = [
@@ -31,6 +38,31 @@ const EXPENSE_CATEGORIES = [
 ] as const;
 
 type LedgerFilter = 'ALL' | 'KELUAR' | 'MASUK';
+type PeriodFilterMode = 'tanggal' | 'bulan' | 'tahun';
+
+interface PaymentChannelBreakdown {
+  key: string;
+  label: string;
+  sublabel: string;
+  kind: 'cash' | 'transfer' | 'qris';
+  jumlah_trx: number;
+  total: number;
+}
+
+function parseBankTujuanParts(raw: string): { bankName: string; accountInfo: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transfer bank') {
+    return { bankName: '', accountInfo: '' };
+  }
+  const idx = trimmed.indexOf(' - ');
+  if (idx >= 0) {
+    return {
+      bankName: trimmed.slice(0, idx).trim(),
+      accountInfo: trimmed.slice(idx + 3).trim(),
+    };
+  }
+  return { bankName: trimmed, accountInfo: '' };
+}
 
 export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   ownerUid,
@@ -40,6 +72,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   allExpenses,
   allTransactions,
   customers = [],
+  settings,
 }) => {
   const [tanggal, setTanggal] = useState(getTodayDate());
   const [kategori, setKategori] = useState<string>('Bandwidth Upstream');
@@ -50,18 +83,70 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>('ALL');
   const [ledgerSearch, setLedgerSearch] = useState('');
 
-  const expenses = useMemo(
-    () => allExpenses.filter((e) => e.Tanggal.slice(0, 7) === bulan),
-    [allExpenses, bulan]
+  const [periodMode, setPeriodMode] = useState<PeriodFilterMode>('bulan');
+  const [filterDate, setFilterDate] = useState(() => getTodayDate());
+  const [filterYear, setFilterYear] = useState(
+    () => bulan.slice(0, 4) || getTodayDate().slice(0, 4)
   );
 
-  const transaksi = useMemo(
-    () => allTransactions.filter((t) => t.Bulan_Tagihan === bulan),
-    [allTransactions, bulan]
-  );
+  const availableYears = useMemo(() => {
+    const yearSet = new Set<string>([
+      getTodayDate().slice(0, 4),
+      bulan.slice(0, 4),
+      filterYear,
+    ]);
+    for (const t of allTransactions) {
+      if (/^\d{4}/.test(t.Bulan_Tagihan)) yearSet.add(t.Bulan_Tagihan.slice(0, 4));
+      if (/^\d{4}/.test(t.Tanggal_Bayar)) yearSet.add(t.Tanggal_Bayar.slice(0, 4));
+    }
+    for (const e of allExpenses) {
+      if (/^\d{4}/.test(e.Tanggal)) yearSet.add(e.Tanggal.slice(0, 4));
+    }
+    return Array.from(yearSet)
+      .filter((y) => /^\d{4}$/.test(y))
+      .sort((a, b) => b.localeCompare(a));
+  }, [allTransactions, allExpenses, bulan, filterYear]);
+
+  const periodLabel = useMemo(() => {
+    if (periodMode === 'tanggal') return formatShortDateId(filterDate) || filterDate;
+    if (periodMode === 'tahun') return `Tahun ${filterYear}`;
+    return formatBulanLabel(bulan);
+  }, [periodMode, filterDate, filterYear, bulan]);
+
+  const exportPeriodKey = useMemo(() => {
+    if (periodMode === 'tanggal') return filterDate;
+    if (periodMode === 'tahun') return filterYear;
+    return bulan;
+  }, [periodMode, filterDate, filterYear, bulan]);
+
+  const expenses = useMemo(() => {
+    if (periodMode === 'tanggal') {
+      return allExpenses.filter((e) => e.Tanggal === filterDate);
+    }
+    if (periodMode === 'tahun') {
+      return allExpenses.filter((e) => e.Tanggal.slice(0, 4) === filterYear);
+    }
+    return allExpenses.filter((e) => e.Tanggal.slice(0, 7) === bulan);
+  }, [allExpenses, periodMode, filterDate, filterYear, bulan]);
+
+  const transaksi = useMemo(() => {
+    if (periodMode === 'tanggal') {
+      return allTransactions.filter((t) => t.Tanggal_Bayar === filterDate);
+    }
+    if (periodMode === 'tahun') {
+      return allTransactions.filter((t) => t.Bulan_Tagihan.slice(0, 4) === filterYear);
+    }
+    return allTransactions.filter((t) => t.Bulan_Tagihan === bulan);
+  }, [allTransactions, periodMode, filterDate, filterYear, bulan]);
+
+  const piutangBulan = periodMode === 'tanggal' && /^\d{4}-\d{2}/.test(filterDate)
+    ? filterDate.slice(0, 7)
+    : bulan;
 
   const piutangStats = useMemo(() => {
-    const paidIds = new Set(transaksi.map((t) => t.ID_Pelanggan));
+    const paidIds = new Set(
+      allTransactions.filter((t) => t.Bulan_Tagihan === piutangBulan).map((t) => t.ID_Pelanggan)
+    );
     let total = 0;
     let count = 0;
     for (const c of customers) {
@@ -71,12 +156,64 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       }
     }
     return { total, count };
-  }, [customers, transaksi]);
+  }, [customers, allTransactions, piutangBulan]);
+
+  const configuredBanks = useMemo(
+    () => parseBankList(settings?.DAFTAR_BANK),
+    [settings?.DAFTAR_BANK]
+  );
 
   const laporan = useMemo(() => {
     const petugasMap = new Map<string, { petugas: string; jumlah_trx: number; total: number }>();
     const metodeMap = new Map<string, { metode: string; jumlah_trx: number; total: number }>();
+    const channelMap = new Map<string, PaymentChannelBreakdown>();
     const kategoriMap = new Map<string, { kategori: string; count: number; total: number }>();
+
+    const qrisEnabled = settings?.QRIS_DISPLAY_ENABLED !== 'false';
+
+    channelMap.set('CASH', {
+      key: 'CASH',
+      label: 'Via Cash (Tunai)',
+      sublabel: 'Pembayaran tunai langsung',
+      kind: 'cash',
+      jumlah_trx: 0,
+      total: 0,
+    });
+
+    const bankNameCount = new Map<string, number>();
+    for (const b of configuredBanks) {
+      const bName = b.bank.trim();
+      if (!bName) continue;
+      bankNameCount.set(bName.toLowerCase(), (bankNameCount.get(bName.toLowerCase()) || 0) + 1);
+    }
+
+    for (const b of configuredBanks) {
+      const bName = b.bank.trim();
+      const bRek = b.noRek.trim();
+      if (!bName) continue;
+      const rawKey = bRek ? `${bName} - ${bRek}` : bName;
+      const key = `BANK:${rawKey.toLowerCase()}`;
+      channelMap.set(key, {
+        key,
+        label: `Via Transfer ${bName}`,
+        sublabel: [bRek, b.atasNama ? `a.n ${b.atasNama}` : ''].filter(Boolean).join(' · '),
+        kind: 'transfer',
+        jumlah_trx: 0,
+        total: 0,
+      });
+    }
+
+    if (qrisEnabled) {
+      channelMap.set('QRIS', {
+        key: 'QRIS',
+        label: 'Via QRIS',
+        sublabel: 'Scan kode QRIS',
+        kind: 'qris',
+        jumlah_trx: 0,
+        total: 0,
+      });
+    }
+
     let totalPemasukan = 0;
 
     for (const t of transaksi) {
@@ -94,6 +231,74 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       curM.jumlah_trx += 1;
       curM.total += nom;
       metodeMap.set(mKey, curM);
+
+      if (mKey === 'Tunai') {
+        const entry = channelMap.get('CASH')!;
+        entry.jumlah_trx += 1;
+        entry.total += nom;
+      } else if (mKey === 'QRIS') {
+        let entry = channelMap.get('QRIS');
+        if (!entry) {
+          entry = {
+            key: 'QRIS',
+            label: 'Via QRIS',
+            sublabel: 'Scan kode QRIS',
+            kind: 'qris',
+            jumlah_trx: 0,
+            total: 0,
+          };
+          channelMap.set('QRIS', entry);
+        }
+        entry.jumlah_trx += 1;
+        entry.total += nom;
+      } else {
+        const rawBank = (t.Bank_Tujuan || '').trim();
+        const { bankName, accountInfo } = parseBankTujuanParts(rawBank);
+        if (!bankName) {
+          const otherKey = 'BANK:__OTHER__';
+          let entry = channelMap.get(otherKey);
+          if (!entry) {
+            entry = {
+              key: otherKey,
+              label: 'Via Transfer Bank (Lainnya)',
+              sublabel: 'Rekening tujuan belum tercatat',
+              kind: 'transfer',
+              jumlah_trx: 0,
+              total: 0,
+            };
+            channelMap.set(otherKey, entry);
+          }
+          entry.jumlah_trx += 1;
+          entry.total += nom;
+        } else {
+          const exactKey = `BANK:${rawBank.toLowerCase()}`;
+          let entry = channelMap.get(exactKey);
+          if (!entry && !accountInfo && bankNameCount.get(bankName.toLowerCase()) === 1) {
+            const matched = configuredBanks.find(
+              (b) => b.bank.trim().toLowerCase() === bankName.toLowerCase()
+            );
+            if (matched) {
+              const matchedRaw = matched.noRek.trim()
+                ? `${matched.bank.trim()} - ${matched.noRek.trim()}`
+                : matched.bank.trim();
+              entry = channelMap.get(`BANK:${matchedRaw.toLowerCase()}`);
+            }
+          }
+          if (!entry) {
+            entry = {
+              key: exactKey,
+              label: `Via Transfer ${bankName}`,
+              sublabel: accountInfo || 'Transfer rekening / e-wallet',
+              kind: 'transfer',
+              jumlah_trx: 0,
+              total: 0,
+            };
+            channelMap.set(exactKey, entry);
+          }
+          entry.jumlah_trx += 1;
+          entry.total += nom;
+        }
+      }
     }
 
     let totalPengeluaran = 0;
@@ -107,16 +312,24 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       kategoriMap.set(kKey, curK);
     }
 
+    const perChannel = Array.from(channelMap.values()).sort((a, b) => {
+      if ((b.total > 0) !== (a.total > 0)) return b.total > 0 ? 1 : -1;
+      if (b.total !== a.total) return b.total - a.total;
+      if (b.jumlah_trx !== a.jumlah_trx) return b.jumlah_trx - a.jumlah_trx;
+      return a.label.localeCompare(b.label);
+    });
+
     return {
       bulan,
       perPetugas: Array.from(petugasMap.values()).sort((a, b) => b.total - a.total),
       perMetode: Array.from(metodeMap.values()).sort((a, b) => b.total - a.total),
+      perChannel,
       perKategori: Array.from(kategoriMap.values()).sort((a, b) => b.total - a.total),
       totalPemasukan,
       totalPengeluaran,
       labaBersih: totalPemasukan - totalPengeluaran,
     };
-  }, [bulan, transaksi, expenses]);
+  }, [bulan, transaksi, expenses, configuredBanks, settings?.QRIS_DISPLAY_ENABLED]);
 
   const ledgerRows = useMemo(() => {
     type LedgerEntry = {
@@ -208,34 +421,93 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold tracking-tight">
             {mode === 'keuangan' ? 'Keuangan & Arus Kas' : 'Laporan & Rekap Setoran'}
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
             {mode === 'keuangan'
-              ? `Buku kas masuk, pengeluaran operasional & saldo bersih periode ${formatBulanLabel(bulan)}`
-              : `Rekap setoran petugas dan metode pembayaran periode ${formatBulanLabel(bulan)}`}
+              ? `Buku kas masuk, pengeluaran operasional & detail pembayaran periode ${periodLabel}`
+              : `Rekap setoran petugas dan rincian metode pembayaran periode ${periodLabel}`}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <input
-            type="month"
-            value={bulan}
-            onChange={(e) => onBulanChange(e.target.value)}
-            aria-label="Filter bulan keuangan"
-            className="px-3 py-2 rounded-lg border app-surface text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-lg border app-surface-muted text-xs">
+            {(
+              [
+                { key: 'tanggal', label: 'Tanggal' },
+                { key: 'bulan', label: 'Bulan' },
+                { key: 'tahun', label: 'Tahun' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setPeriodMode(opt.key)}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  periodMode === opt.key
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {periodMode === 'tanggal' && (
+            <input
+              type="date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              aria-label="Filter tanggal keuangan"
+              className="px-3 py-2 rounded-lg border app-surface text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          )}
+
+          {periodMode === 'bulan' && (
+            <input
+              type="month"
+              value={bulan}
+              onChange={(e) => {
+                onBulanChange(e.target.value);
+                if (/^\d{4}/.test(e.target.value)) {
+                  setFilterYear(e.target.value.slice(0, 4));
+                }
+              }}
+              aria-label="Filter bulan keuangan"
+              className="px-3 py-2 rounded-lg border app-surface text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          )}
+
+          {periodMode === 'tahun' && (
+            <select
+              value={filterYear}
+              onChange={(e) => setFilterYear(e.target.value)}
+              aria-label="Filter tahun keuangan"
+              className="px-3 py-2 rounded-lg border app-surface text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  Tahun {yr}
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             type="button"
             onClick={() =>
               exportLaporanRekapExcel(
-                bulan,
+                exportPeriodKey,
                 laporan.perPetugas,
-                laporan.perMetode,
+                laporan.perChannel.map((ch) => ({
+                  metode: ch.sublabel ? `${ch.label} (${ch.sublabel})` : ch.label,
+                  jumlah_trx: ch.jumlah_trx,
+                  total: ch.total,
+                })),
                 transaksi,
                 expenses
               )
@@ -296,7 +568,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
 
             <div className="p-5 rounded-xl border app-surface">
               <div className="text-xs font-medium text-[var(--text-muted)]">
-                Piutang Belum Tertagih
+                Piutang Belum Tertagih ({formatBulanLabel(piutangBulan)})
               </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums">
                 {formatRupiah(piutangStats.total)}
@@ -307,47 +579,65 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
             </div>
           </div>
 
-          {/* Cash Breakdown by Payment Method & Expense Category */}
+          {/* Cash Breakdown by Payment Channel (Cash, BRI, DANA, QRIS, etc.) & Expense Category */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-6 p-5 rounded-xl border app-surface space-y-4">
-              <div>
-                <h3 className="text-sm font-bold">Posisi Kas Masuk per Metode Bayar</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Rekonsiliasi dana tunai kasir, transfer rekening bank &amp; QRIS
-                </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold">Detail Nominal Pembayaran</h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Rincian via Cash, Transfer Bank (BRI, BCA, dll), E-Wallet (DANA, dll) &amp; QRIS · {periodLabel}
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                  {formatRupiah(laporan.totalPemasukan)}
+                </span>
               </div>
 
               <div className="space-y-3">
-                {(['Tunai', 'Transfer Bank', 'QRIS'] as const).map((metodeKey) => {
-                  const found = laporan.perMetode.find((m) => m.metode === metodeKey);
-                  const total = found?.total || 0;
-                  const count = found?.jumlah_trx || 0;
+                {laporan.perChannel.map((ch) => {
                   const pct =
                     laporan.totalPemasukan > 0
-                      ? Math.round((total / laporan.totalPemasukan) * 100)
+                      ? Math.round((ch.total / laporan.totalPemasukan) * 100)
                       : 0;
+                  const barColor =
+                    ch.kind === 'cash'
+                      ? 'bg-emerald-500'
+                      : ch.kind === 'qris'
+                      ? 'bg-violet-500'
+                      : 'bg-sky-500';
                   return (
-                    <div key={metodeKey} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold">
-                          {metodeKey}{' '}
-                          <span className="font-normal text-[var(--text-muted)]">
-                            · {count} transaksi ({pct}%)
-                          </span>
-                        </span>
-                        <span className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {formatRupiah(total)}
+                    <div key={ch.key} className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold truncate">{ch.label}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {ch.sublabel ? `${ch.sublabel} · ` : ''}
+                            {ch.jumlah_trx} transaksi ({pct}%)
+                          </div>
+                        </div>
+                        <span className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {formatRupiah(ch.total)}
                         </span>
                       </div>
                       <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          className={`h-full rounded-full ${barColor} transition-all`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
                     </div>
                   );
                 })}
+              </div>
+
+              <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
+                <span className="text-[var(--text-muted)]">
+                  Total Pemasukan ({transaksi.length} transaksi)
+                </span>
+                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  {formatRupiah(laporan.totalPemasukan)}
+                </span>
               </div>
             </div>
 
@@ -473,7 +763,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                 <div>
                   <h3 className="text-sm font-bold">Buku Kas &amp; Mutasi Keuangan</h3>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Menampilkan {ledgerRows.length} mutasi pada {formatBulanLabel(bulan)}
+                    Menampilkan {ledgerRows.length} mutasi pada {periodLabel}
                   </p>
                 </div>
 
@@ -638,26 +928,31 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
             </div>
 
             <div className="p-5 rounded-xl border app-surface space-y-3">
-              <h3 className="text-sm font-bold">Rekap per Metode Pembayaran</h3>
+              <h3 className="text-sm font-bold">Rincian per Metode &amp; Rekening Pembayaran</h3>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-hairline)] text-[var(--text-muted)]">
-                    <th className="py-2 font-medium">Metode Bayar</th>
+                    <th className="py-2 font-medium">Channel Pembayaran</th>
                     <th className="py-2 font-medium text-right">Transaksi</th>
                     <th className="py-2 font-medium text-right">Total Nominal</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-hairline)]">
-                  {laporan.perMetode.length === 0 && (
+                  {laporan.perChannel.length === 0 && (
                     <tr>
                       <td colSpan={3} className="py-8 text-center text-[var(--text-muted)]">
                         Belum ada data metode bayar.
                       </td>
                     </tr>
                   )}
-                  {laporan.perMetode.map((row) => (
-                    <tr key={row.metode}>
-                      <td className="py-2.5 font-semibold">{row.metode}</td>
+                  {laporan.perChannel.map((row) => (
+                    <tr key={row.key}>
+                      <td className="py-2.5">
+                        <div className="font-semibold">{row.label}</div>
+                        {row.sublabel && (
+                          <div className="text-[11px] text-[var(--text-muted)]">{row.sublabel}</div>
+                        )}
+                      </td>
                       <td className="py-2.5 text-right font-mono">{row.jumlah_trx}</td>
                       <td className="py-2.5 text-right font-mono font-bold text-emerald-500">
                         {formatRupiah(row.total)}
