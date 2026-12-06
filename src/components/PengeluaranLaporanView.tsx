@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  ChevronDown,
   Download,
   Plus,
   Search,
@@ -47,6 +48,7 @@ interface PaymentChannelBreakdown {
   kind: 'cash' | 'transfer' | 'qris';
   jumlah_trx: number;
   total: number;
+  transactions: Pembayaran[];
 }
 
 function parseBankTujuanParts(raw: string): { bankName: string; accountInfo: string } {
@@ -82,6 +84,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   const [error, setError] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>('ALL');
   const [ledgerSearch, setLedgerSearch] = useState('');
+  const [expandedChannelKey, setExpandedChannelKey] = useState<string | null>(null);
+  const [channelSearch, setChannelSearch] = useState('');
 
   const [periodMode, setPeriodMode] = useState<PeriodFilterMode>('bulan');
   const [filterDate, setFilterDate] = useState(() => getTodayDate());
@@ -178,6 +182,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       kind: 'cash',
       jumlah_trx: 0,
       total: 0,
+      transactions: [],
     });
 
     const bankNameCount = new Map<string, number>();
@@ -200,6 +205,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         kind: 'transfer',
         jumlah_trx: 0,
         total: 0,
+        transactions: [],
       });
     }
 
@@ -211,6 +217,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         kind: 'qris',
         jumlah_trx: 0,
         total: 0,
+        transactions: [],
       });
     }
 
@@ -236,6 +243,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         const entry = channelMap.get('CASH')!;
         entry.jumlah_trx += 1;
         entry.total += nom;
+        entry.transactions.push(t);
       } else if (mKey === 'QRIS') {
         let entry = channelMap.get('QRIS');
         if (!entry) {
@@ -246,11 +254,13 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
             kind: 'qris',
             jumlah_trx: 0,
             total: 0,
+            transactions: [],
           };
           channelMap.set('QRIS', entry);
         }
         entry.jumlah_trx += 1;
         entry.total += nom;
+        entry.transactions.push(t);
       } else {
         const rawBank = (t.Bank_Tujuan || '').trim();
         const { bankName, accountInfo } = parseBankTujuanParts(rawBank);
@@ -265,11 +275,13 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
               kind: 'transfer',
               jumlah_trx: 0,
               total: 0,
+              transactions: [],
             };
             channelMap.set(otherKey, entry);
           }
           entry.jumlah_trx += 1;
           entry.total += nom;
+          entry.transactions.push(t);
         } else {
           const exactKey = `BANK:${rawBank.toLowerCase()}`;
           let entry = channelMap.get(exactKey);
@@ -292,11 +304,13 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
               kind: 'transfer',
               jumlah_trx: 0,
               total: 0,
+              transactions: [],
             };
             channelMap.set(exactKey, entry);
           }
           entry.jumlah_trx += 1;
           entry.total += nom;
+          entry.transactions.push(t);
         }
       }
     }
@@ -310,6 +324,15 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       curK.count += 1;
       curK.total += nom;
       kategoriMap.set(kKey, curK);
+    }
+
+    for (const ch of channelMap.values()) {
+      ch.transactions.sort(
+        (a, b) =>
+          b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar) ||
+          a.Nama_Pelanggan.localeCompare(b.Nama_Pelanggan) ||
+          b.ID_Transaksi.localeCompare(a.ID_Transaksi)
+      );
     }
 
     const perChannel = Array.from(channelMap.values()).sort((a, b) => {
@@ -594,7 +617,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {laporan.perChannel.map((ch) => {
                   const pct =
                     laporan.totalPemasukan > 0
@@ -606,26 +629,119 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                       : ch.kind === 'qris'
                       ? 'bg-violet-500'
                       : 'bg-sky-500';
+                  const isExpanded = expandedChannelKey === ch.key;
+                  const q = channelSearch.trim().toLowerCase();
+                  const filteredTx =
+                    isExpanded && q
+                      ? ch.transactions.filter(
+                          (t) =>
+                            t.Nama_Pelanggan.toLowerCase().includes(q) ||
+                            t.ID_Transaksi.toLowerCase().includes(q) ||
+                            t.Petugas_Penerima.toLowerCase().includes(q)
+                        )
+                      : ch.transactions;
+
                   return (
-                    <div key={ch.key} className="space-y-1.5">
-                      <div className="flex items-start justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-semibold truncate">{ch.label}</div>
-                          <div className="text-[11px] text-[var(--text-muted)] truncate">
-                            {ch.sublabel ? `${ch.sublabel} · ` : ''}
-                            {ch.jumlah_trx} transaksi ({pct}%)
+                    <div
+                      key={ch.key}
+                      className={`rounded-lg border transition-colors ${
+                        isExpanded
+                          ? 'border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/40'
+                          : 'border-transparent hover:bg-[var(--bg-surface-muted)]/35'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedChannelKey((prev) => (prev === ch.key ? null : ch.key));
+                          setChannelSearch('');
+                        }}
+                        aria-expanded={isExpanded}
+                        className="w-full text-left p-2 -mx-0 space-y-1.5 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              <span className="truncate">{ch.label}</span>
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                                  isExpanded ? 'rotate-180 text-sky-400' : ''
+                                }`}
+                              />
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              {ch.sublabel ? `${ch.sublabel} · ` : ''}
+                              {ch.jumlah_trx} transaksi ({pct}%)
+                            </div>
                           </div>
+                          <span className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                            {formatRupiah(ch.total)}
+                          </span>
                         </div>
-                        <span className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
-                          {formatRupiah(ch.total)}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${barColor} transition-all`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
+                        <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${barColor} transition-all`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-[var(--border-hairline)]">
+                          {ch.transactions.length > 5 && (
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={channelSearch}
+                                onChange={(e) => setChannelSearch(e.target.value)}
+                                placeholder={`Cari pelanggan di ${ch.label}...`}
+                                className="w-full pl-8 pr-3 py-1.5 rounded-lg border app-surface text-[11px]"
+                              />
+                            </div>
+                          )}
+
+                          {filteredTx.length === 0 ? (
+                            <div className="py-3 text-center text-[11px] text-[var(--text-muted)]">
+                              {ch.transactions.length === 0
+                                ? 'Belum ada pelanggan yang membayar melalui metode ini pada periode ini.'
+                                : 'Tidak ada nama pelanggan yang cocok dengan pencarian.'}
+                            </div>
+                          ) : (
+                            <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+                              {filteredTx.map((t) => (
+                                <div
+                                  key={t.ID_Transaksi}
+                                  className="py-2 flex items-start justify-between gap-3 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">
+                                      {t.Nama_Pelanggan}
+                                    </div>
+                                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                      {formatShortDateId(t.Tanggal_Bayar)} · Tagihan{' '}
+                                      {formatBulanLabel(t.Bulan_Tagihan)} · {t.Petugas_Penerima}
+                                    </div>
+                                    {t.Catatan && (
+                                      <div className="text-[10px] text-[var(--text-muted)] truncate">
+                                        {t.Catatan}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <div className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                                      {formatRupiah(t.Nominal_Bayar)}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                                      {t.ID_Transaksi}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -945,20 +1061,75 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                       </td>
                     </tr>
                   )}
-                  {laporan.perChannel.map((row) => (
-                    <tr key={row.key}>
-                      <td className="py-2.5">
-                        <div className="font-semibold">{row.label}</div>
-                        {row.sublabel && (
-                          <div className="text-[11px] text-[var(--text-muted)]">{row.sublabel}</div>
+                  {laporan.perChannel.map((row) => {
+                    const isExpanded = expandedChannelKey === row.key;
+                    return (
+                      <React.Fragment key={row.key}>
+                        <tr
+                          onClick={() => {
+                            setExpandedChannelKey((prev) => (prev === row.key ? null : row.key));
+                            setChannelSearch('');
+                          }}
+                          className="cursor-pointer hover:bg-[var(--bg-surface-muted)]/50 transition-colors"
+                        >
+                          <td className="py-2.5">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              <span>{row.label}</span>
+                              <ChevronDown
+                                className={`w-3.5 h-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                                  isExpanded ? 'rotate-180 text-sky-400' : ''
+                                }`}
+                              />
+                            </div>
+                            {row.sublabel && (
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                {row.sublabel}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right font-mono">{row.jumlah_trx}</td>
+                          <td className="py-2.5 text-right font-mono font-bold text-emerald-500">
+                            {formatRupiah(row.total)}
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr>
+                            <td colSpan={3} className="pb-3 pt-1">
+                              <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/40 px-3 py-2">
+                                {row.transactions.length === 0 ? (
+                                  <div className="py-2 text-center text-[11px] text-[var(--text-muted)]">
+                                    Belum ada pelanggan yang membayar melalui metode ini pada periode ini.
+                                  </div>
+                                ) : (
+                                  <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+                                    {row.transactions.map((t) => (
+                                      <div
+                                        key={t.ID_Transaksi}
+                                        className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="font-semibold truncate">
+                                            {t.Nama_Pelanggan}
+                                          </div>
+                                          <div className="text-[10px] text-[var(--text-muted)] truncate">
+                                            {formatShortDateId(t.Tanggal_Bayar)} ·{' '}
+                                            {formatBulanLabel(t.Bulan_Tagihan)} · {t.Petugas_Penerima}
+                                          </div>
+                                        </div>
+                                        <span className="font-mono font-bold text-emerald-500 shrink-0">
+                                          {formatRupiah(t.Nominal_Bayar)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </td>
-                      <td className="py-2.5 text-right font-mono">{row.jumlah_trx}</td>
-                      <td className="py-2.5 text-right font-mono font-bold text-emerald-500">
-                        {formatRupiah(row.total)}
-                      </td>
-                    </tr>
-                  ))}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
