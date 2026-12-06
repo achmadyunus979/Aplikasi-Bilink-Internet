@@ -249,3 +249,94 @@ export async function speakAiText(
     throw new Error('Server AI tidak mengembalikan data audio.');
   }
 }
+
+export type AttendanceVoiceEvent = 'masuk' | 'izin' | 'sakit' | 'tugas_luar' | 'keluar';
+
+const handledAttendanceVoiceKeys = new Map<string, number>();
+
+function pruneHandledAttendanceKeys(now: number): void {
+  for (const [k, expiresAt] of handledAttendanceVoiceKeys.entries()) {
+    if (expiresAt <= now) {
+      handledAttendanceVoiceKeys.delete(k);
+    }
+  }
+}
+
+export function markAttendanceVoiceHandled(key: string, ttlMs = 30_000): void {
+  const now = Date.now();
+  pruneHandledAttendanceKeys(now);
+  handledAttendanceVoiceKeys.set(key, now + ttlMs);
+}
+
+export function unmarkAttendanceVoiceHandled(key: string): void {
+  handledAttendanceVoiceKeys.delete(key);
+}
+
+export function wasAttendanceVoiceHandled(key: string): boolean {
+  const now = Date.now();
+  pruneHandledAttendanceKeys(now);
+  const exp = handledAttendanceVoiceKeys.get(key);
+  return typeof exp === 'number' && exp > now;
+}
+
+export function buildAttendanceVoiceText(
+  event: AttendanceVoiceEvent,
+  params: {
+    nama: string;
+    jam?: string;
+    terlambatMenit?: number;
+    isRemote?: boolean;
+  }
+): string {
+  const nama = params.nama.trim() || 'Karyawan';
+  const jamText = params.jam ? ` pada pukul ${params.jam}` : '';
+  const isRemote = Boolean(params.isRemote);
+
+  switch (event) {
+    case 'masuk':
+      if (params.terlambatMenit && params.terlambatMenit > 0) {
+        return isRemote
+          ? `Perhatian, ${nama} baru saja absen masuk${jamText}, terlambat ${params.terlambatMenit} menit.`
+          : `Absensi masuk tercatat untuk ${nama}${jamText}, terlambat ${params.terlambatMenit} menit.`;
+      }
+      return isRemote
+        ? `Perhatian, ${nama} baru saja absen masuk${jamText}.`
+        : `Absensi masuk berhasil untuk ${nama}${jamText}. Selamat bekerja.`;
+    case 'izin':
+      return isRemote
+        ? `Perhatian, ${nama} baru saja mengajukan izin tidak masuk hari ini.`
+        : `Pengajuan izin untuk ${nama} telah dicatat.`;
+    case 'sakit':
+      return isRemote
+        ? `Perhatian, ${nama} baru saja melaporkan izin sakit hari ini.`
+        : `Laporan sakit untuk ${nama} telah dicatat. Semoga lekas sembuh.`;
+    case 'tugas_luar':
+      return isRemote
+        ? `Perhatian, ${nama} baru saja absen tugas luar${jamText}.`
+        : `Absensi tugas luar untuk ${nama}${jamText} telah dicatat.`;
+    case 'keluar':
+      return isRemote
+        ? `Perhatian, ${nama} baru saja absen keluar${jamText}.`
+        : `Absensi keluar berhasil untuk ${nama}${jamText}. Terima kasih atas kerja kerasnya hari ini.`;
+  }
+}
+
+export async function speakAttendanceAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten resepsionis kantor ISP berbahasa Indonesia yang ramah, jelas, dan profesional';
+  try {
+    await speakAiText(text, voiceName, style, engine);
+  } catch {
+    if (engine === 'gemini') {
+      try {
+        await speakAiText(text, voiceName, undefined, 'browser');
+      } catch {
+        // Ignore browser speech errors when device blocks background autoplay
+      }
+    }
+  }
+}
+

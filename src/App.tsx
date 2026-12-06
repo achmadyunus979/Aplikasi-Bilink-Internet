@@ -35,12 +35,17 @@ import {
   updatePengaturanDocs,
 } from './services/firestoreService.ts';
 import {
+  buildAttendanceVoiceText,
+  markAttendanceVoiceHandled,
   speakAiText,
+  speakAttendanceAnnouncement,
   speakWithBrowserSpeech,
   stopAiAudio,
   unlockAudioPlayback,
+  wasAttendanceVoiceHandled,
+  type AttendanceVoiceEvent,
 } from './utils/aiVoice.ts';
-import { buildShortInvoiceCode, getCurrentMonth } from './utils/format.ts';
+import { buildShortInvoiceCode, getCurrentMonth, getTodayDate } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -275,6 +280,20 @@ export default function App() {
   const [preselectedCustomer, setPreselectedCustomer] = useState<Pelanggan | null>(null);
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
+  const settingsRef = useRef<Partial<SettingsMap>>(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    const handleFirstInteraction = () => {
+      if (settingsRef.current.AI_VOICE_ENABLED !== 'false') {
+        unlockAudioPlayback();
+      }
+    };
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    return () => window.removeEventListener('pointerdown', handleFirstInteraction);
+  }, []);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -498,7 +517,94 @@ export default function App() {
       }
     });
     const unsub5 = subscribeStaffUsers(uid, setStaffUsers);
-    const unsub6 = subscribeAbsensi(uid, setAbsensiList, setAbsensiSyncError);
+    let absensiInitialized = false;
+    let prevAbsensiMap = new Map<string, AbsensiRecord>();
+    const unsub6 = subscribeAbsensi(
+      uid,
+      (nextList) => {
+        if (!absensiInitialized) {
+          absensiInitialized = true;
+          prevAbsensiMap = new Map(nextList.map((item) => [item.ID_Absensi, item]));
+          setAbsensiList(nextList);
+          return;
+        }
+
+        const today = getTodayDate();
+        const curSettings = settingsRef.current;
+        const voiceEnabled = curSettings.AI_VOICE_ENABLED !== 'false';
+        const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+        const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
+        if (voiceEnabled) {
+          for (const rec of nextList) {
+            if (rec.Tanggal !== today) continue;
+            const prev = prevAbsensiMap.get(rec.ID_Absensi);
+
+            if (!prev) {
+              const key = `masuk:${rec.ID_Absensi}`;
+              if (!wasAttendanceVoiceHandled(key)) {
+                markAttendanceVoiceHandled(key);
+                const voiceEvent: AttendanceVoiceEvent =
+                  rec.Status_Kehadiran === 'Izin'
+                    ? 'izin'
+                    : rec.Status_Kehadiran === 'Sakit'
+                    ? 'sakit'
+                    : rec.Status_Kehadiran === 'Tugas Luar'
+                    ? 'tugas_luar'
+                    : 'masuk';
+                const text = buildAttendanceVoiceText(voiceEvent, {
+                  nama: rec.Nama_Karyawan,
+                  jam: rec.Jam_Masuk || undefined,
+                  terlambatMenit: rec.Terlambat_Menit,
+                  isRemote: true,
+                });
+                void speakAttendanceAnnouncement(text, voiceName, engine);
+                break;
+              }
+            } else if (!prev.Jam_Pulang && rec.Jam_Pulang) {
+              const key = `keluar:${rec.ID_Absensi}`;
+              if (!wasAttendanceVoiceHandled(key)) {
+                markAttendanceVoiceHandled(key);
+                const text = buildAttendanceVoiceText('keluar', {
+                  nama: rec.Nama_Karyawan,
+                  jam: rec.Jam_Pulang,
+                  isRemote: true,
+                });
+                void speakAttendanceAnnouncement(text, voiceName, engine);
+                break;
+              }
+            } else if (
+              prev.Status_Kehadiran !== rec.Status_Kehadiran &&
+              (rec.Status_Kehadiran === 'Izin' ||
+                rec.Status_Kehadiran === 'Sakit' ||
+                rec.Status_Kehadiran === 'Tugas Luar')
+            ) {
+              const key = `status:${rec.ID_Absensi}:${rec.Status_Kehadiran}`;
+              if (!wasAttendanceVoiceHandled(key)) {
+                markAttendanceVoiceHandled(key);
+                const voiceEvent: AttendanceVoiceEvent =
+                  rec.Status_Kehadiran === 'Izin'
+                    ? 'izin'
+                    : rec.Status_Kehadiran === 'Sakit'
+                    ? 'sakit'
+                    : 'tugas_luar';
+                const text = buildAttendanceVoiceText(voiceEvent, {
+                  nama: rec.Nama_Karyawan,
+                  jam: rec.Jam_Masuk || undefined,
+                  isRemote: true,
+                });
+                void speakAttendanceAnnouncement(text, voiceName, engine);
+                break;
+              }
+            }
+          }
+        }
+
+        prevAbsensiMap = new Map(nextList.map((item) => [item.ID_Absensi, item]));
+        setAbsensiList(nextList);
+      },
+      setAbsensiSyncError
+    );
 
     return () => {
       unsub1();

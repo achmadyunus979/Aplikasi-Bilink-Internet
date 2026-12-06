@@ -29,9 +29,18 @@ import {
   updatePengaturanDocs,
 } from '../services/firestoreService.ts';
 import { getCurrentMonth, getTodayDate } from '../utils/format.ts';
+import {
+  buildAttendanceVoiceText,
+  markAttendanceVoiceHandled,
+  speakAttendanceAnnouncement,
+  unlockAudioPlayback,
+  unmarkAttendanceVoiceHandled,
+  type AttendanceVoiceEvent,
+} from '../utils/aiVoice.ts';
 import { exportAbsensiExcel } from '../utils/sheetExport.ts';
 import type {
   AbsensiRecord,
+  AiVoiceName,
   AttendanceLocationMode,
   AttendanceStatus,
   SettingsMap,
@@ -447,10 +456,14 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
           : 'Hadir'
         : checkInChoice;
 
+    const tanggalHariIni = getTodayDate();
+    const voiceKey = `masuk:${tanggalHariIni}_${currentUser.ID_User}`;
+    unlockAudioPlayback();
+    markAttendanceVoiceHandled(voiceKey);
     setSubmitting(true);
     try {
       await createAbsensiMasukDoc(ownerUid, {
-        Tanggal: getTodayDate(),
+        Tanggal: tanggalHariIni,
         ID_User: currentUser.ID_User,
         Nama_Karyawan: currentUser.Nama_Lengkap,
         Role: currentUser.Role,
@@ -473,7 +486,27 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
             ? `Absen masuk tercatat pada ${jamSekarang} (Terlambat ${terlambatMenit} menit).`
             : `Absen masuk berhasil tercatat (${statusKehadiran} · ${jamSekarang}).`,
       });
+      if (settings.AI_VOICE_ENABLED !== 'false') {
+        const voiceEvent: AttendanceVoiceEvent =
+          statusKehadiran === 'Izin'
+            ? 'izin'
+            : statusKehadiran === 'Sakit'
+            ? 'sakit'
+            : statusKehadiran === 'Tugas Luar'
+            ? 'tugas_luar'
+            : 'masuk';
+        const voiceText = buildAttendanceVoiceText(voiceEvent, {
+          nama: currentUser.Nama_Lengkap,
+          jam: jamSekarang,
+          terlambatMenit,
+          isRemote: false,
+        });
+        const voiceName = (settings.AI_VOICE_NAME as AiVoiceName) || 'Kore';
+        const engine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+        void speakAttendanceAnnouncement(voiceText, voiceName, engine);
+      }
     } catch (err) {
+      unmarkAttendanceVoiceHandled(voiceKey);
       setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal mengirim absensi masuk.') });
     } finally {
       setSubmitting(false);
@@ -520,6 +553,9 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
         : `Pulang: ${catatanInput.trim()}`
       : todayRecord.Catatan;
 
+    const voiceKey = `keluar:${todayRecord.ID_Absensi}`;
+    unlockAudioPlayback();
+    markAttendanceVoiceHandled(voiceKey);
     setSubmitting(true);
     try {
       await updateAbsensiPulangDoc(ownerUid, todayRecord.ID_Absensi, {
@@ -536,7 +572,18 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
         type: 'success',
         text: `Absen pulang berhasil dicatat pada pukul ${jamPulang}.`,
       });
+      if (settings.AI_VOICE_ENABLED !== 'false') {
+        const voiceText = buildAttendanceVoiceText('keluar', {
+          nama: currentUser.Nama_Lengkap,
+          jam: jamPulang,
+          isRemote: false,
+        });
+        const voiceName = (settings.AI_VOICE_NAME as AiVoiceName) || 'Kore';
+        const engine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+        void speakAttendanceAnnouncement(voiceText, voiceName, engine);
+      }
     } catch (err) {
+      unmarkAttendanceVoiceHandled(voiceKey);
       setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal mencatat absen pulang.') });
     } finally {
       setSubmitting(false);
@@ -605,12 +652,35 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
   const handleSaveStatusEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editRecord || savingEdit) return;
+    const statusChanged = editRecord.Status_Kehadiran !== editStatus;
+    const voiceKey = `status:${editRecord.ID_Absensi}:${editStatus}`;
+    unlockAudioPlayback();
+    if (statusChanged) {
+      markAttendanceVoiceHandled(voiceKey);
+    }
     setSavingEdit(true);
     try {
       await updateAbsensiStatusDoc(ownerUid, editRecord.ID_Absensi, editStatus, editCatatan);
+      if (
+        statusChanged &&
+        settings.AI_VOICE_ENABLED !== 'false' &&
+        (editStatus === 'Izin' || editStatus === 'Sakit' || editStatus === 'Tugas Luar')
+      ) {
+        const voiceEvent: AttendanceVoiceEvent =
+          editStatus === 'Izin' ? 'izin' : editStatus === 'Sakit' ? 'sakit' : 'tugas_luar';
+        const voiceText = buildAttendanceVoiceText(voiceEvent, {
+          nama: editRecord.Nama_Karyawan,
+          jam: editRecord.Jam_Masuk || undefined,
+          isRemote: false,
+        });
+        const voiceName = (settings.AI_VOICE_NAME as AiVoiceName) || 'Kore';
+        const engine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+        void speakAttendanceAnnouncement(voiceText, voiceName, engine);
+      }
       setEditRecord(null);
       setNotice({ type: 'success', text: `Data absensi ${editRecord.Nama_Karyawan} diperbarui.` });
     } catch (err) {
+      unmarkAttendanceVoiceHandled(voiceKey);
       setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal memperbarui status absensi.') });
     } finally {
       setSavingEdit(false);
