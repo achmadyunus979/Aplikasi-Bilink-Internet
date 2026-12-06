@@ -210,6 +210,22 @@ function cleanStr(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
 
+function cleanUtf8Str(val: unknown, maxBytes: number): string {
+  const trimmed = String(val ?? '').trim();
+  if (!trimmed) return '';
+  const encoder = new TextEncoder();
+  if (encoder.encode(trimmed).length <= maxBytes) return trimmed;
+  let out = '';
+  let usedBytes = 0;
+  for (const ch of trimmed) {
+    const chBytes = encoder.encode(ch).length;
+    if (usedBytes + chBytes > maxBytes) break;
+    out += ch;
+    usedBytes += chBytes;
+  }
+  return out.trim();
+}
+
 function cleanId(val: unknown, maxLen = 64): string {
   return String(val ?? '')
     .trim()
@@ -1069,13 +1085,15 @@ export function subscribeStaffUsers(
 
 export function subscribeAbsensi(
   ownerUid: string,
-  cb: (list: AbsensiRecord[]) => void
+  cb: (list: AbsensiRecord[]) => void,
+  onError?: (message: string) => void
 ): Unsubscribe {
   const path = `workspaces/${ownerUid}/absensi`;
   const q = buildMemberListQuery(ownerUid, 'absensi');
   return onSnapshot(
     q,
     (snap) => {
+      onError?.('');
       const list: AbsensiRecord[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
         return {
@@ -1108,7 +1126,13 @@ export function subscribeAbsensi(
       );
       cb(list);
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, path)
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrappedErr) {
+        onError?.((wrappedErr as Error).message || err.message);
+      }
+    }
   );
 }
 
@@ -1889,12 +1913,18 @@ export async function createAbsensiMasukDoc(
   const path = `workspaces/${ownerUid}/absensi/${idAbsensi}`;
   const ref = doc(db, 'workspaces', ownerUid, 'absensi', idAbsensi);
 
+  let existingSnap;
   try {
-    const existingSnap = await getDoc(ref);
-    if (existingSnap.exists()) {
-      throw new Error('Anda sudah melakukan absensi masuk hari ini.');
-    }
+    existingSnap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
 
+  if (existingSnap.exists()) {
+    throw new Error('Anda sudah melakukan absensi masuk hari ini.');
+  }
+
+  try {
     const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
     const jamMasukClean = /^\d{2}:\d{2}$/.test(input.Jam_Masuk) ? input.Jam_Masuk : '';
     const statusValid: AttendanceStatus = ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'].includes(
@@ -1908,11 +1938,13 @@ export async function createAbsensiMasukDoc(
     const modeValid: AttendanceLocationMode = input.Lokasi_Mode_Masuk === 'wajib' ? 'wajib' : 'bebas';
     const latMasuk = clampLat(Number(input.Lat_Masuk) || 0);
     const lngMasuk = clampLng(Number(input.Lng_Masuk) || 0);
-    const jarakMasukMeter = Math.max(0, Math.round(Number(input.Jarak_Masuk_Meter) || 0));
-    const terlambatMenit = Math.max(0, Math.round(Number(input.Terlambat_Menit) || 0));
+    const rawJarak = Number(input.Jarak_Masuk_Meter);
+    const jarakMasukMeter = Number.isFinite(rawJarak) ? Math.max(0, Math.round(rawJarak)) : 0;
+    const rawTerlambat = Number(input.Terlambat_Menit);
+    const terlambatMenit = Number.isFinite(rawTerlambat) ? Math.max(0, Math.trunc(Math.round(rawTerlambat))) : 0;
     const fotoMasuk = String(input.Foto_Masuk || '').slice(0, 300000);
-    const namaKaryawan = cleanStr(input.Nama_Karyawan || idUser, 120) || 'Karyawan';
-    const catatan = cleanStr(input.Catatan, 300);
+    const namaKaryawan = cleanUtf8Str(input.Nama_Karyawan || idUser, 120) || 'Karyawan';
+    const catatan = cleanUtf8Str(input.Catatan, 300);
 
     await setDoc(ref, {
       idAbsensi,
@@ -1993,13 +2025,14 @@ export async function updateAbsensiPulangDoc(
   }
   const path = `workspaces/${ownerUid}/absensi/${cleanAbsensiId}`;
   try {
+    const rawJarak = Number(input.Jarak_Pulang_Meter);
     await updateDoc(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId), {
       jamPulang,
       fotoPulang: String(input.Foto_Pulang || '').slice(0, 300000),
       latPulang: clampLat(Number(input.Lat_Pulang) || 0),
       lngPulang: clampLng(Number(input.Lng_Pulang) || 0),
-      jarakPulangMeter: Math.max(0, Math.round(Number(input.Jarak_Pulang_Meter) || 0)),
-      catatan: cleanStr(input.Catatan ?? '', 300),
+      jarakPulangMeter: Number.isFinite(rawJarak) ? Math.max(0, Math.round(rawJarak)) : 0,
+      catatan: cleanUtf8Str(input.Catatan ?? '', 300),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -2018,7 +2051,7 @@ export async function updateAbsensiStatusDoc(
   try {
     await updateDoc(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId), {
       statusKehadiran,
-      catatan: cleanStr(catatan, 300),
+      catatan: cleanUtf8Str(catatan, 300),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

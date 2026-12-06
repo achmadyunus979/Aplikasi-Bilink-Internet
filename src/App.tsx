@@ -245,6 +245,7 @@ export default function App() {
   const [pembayaranList, setPembayaranList] = useState<Pembayaran[]>([]);
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
   const [absensiList, setAbsensiList] = useState<AbsensiRecord[]>([]);
+  const [absensiSyncError, setAbsensiSyncError] = useState('');
   const [staffUsers, setStaffUsers] = useState<UserAccount[]>([]);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [settings, setSettings] = useState<Partial<SettingsMap>>({
@@ -407,6 +408,7 @@ export default function App() {
         setPembayaranList([]);
         setPengeluaranList([]);
         setAbsensiList([]);
+        setAbsensiSyncError('');
         setStaffUsers([]);
         setAuthReady(true);
         return;
@@ -496,7 +498,7 @@ export default function App() {
       }
     });
     const unsub5 = subscribeStaffUsers(uid, setStaffUsers);
-    const unsub6 = subscribeAbsensi(uid, setAbsensiList);
+    const unsub6 = subscribeAbsensi(uid, setAbsensiList, setAbsensiSyncError);
 
     return () => {
       unsub1();
@@ -698,6 +700,7 @@ export default function App() {
     setPembayaranList([]);
     setPengeluaranList([]);
     setAbsensiList([]);
+    setAbsensiSyncError('');
     setStaffUsers([]);
     setSelectedWorkspaceUid(nextUid);
     setActiveNav('dashboard');
@@ -1242,6 +1245,7 @@ export default function App() {
               staffUsers={staffUsers}
               absensiList={absensiList}
               settings={settings}
+              syncError={absensiSyncError}
             />
           )}
 

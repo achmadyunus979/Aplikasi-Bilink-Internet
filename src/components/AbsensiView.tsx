@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { AttendanceMapPicker } from './AttendanceMapPicker.tsx';
+import { activeFirebaseProjectId } from '../firebase.ts';
 import {
   createAbsensiMasukDoc,
   deleteAbsensiDoc,
@@ -43,6 +44,15 @@ interface AbsensiViewProps {
   staffUsers: UserAccount[];
   absensiList: AbsensiRecord[];
   settings: Partial<SettingsMap>;
+  syncError?: string;
+}
+
+function formatAbsensiError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+    return `Akses Firestore untuk data absensi ditolak pada project Firebase "${activeFirebaseProjectId}". Pastikan file firestore.rules terbaru (yang sudah memiliki aturan /absensi) sudah di-Publish di Firebase Console -> Firestore Database -> Rules, lalu muat ulang halaman.`;
+  }
+  return raw || fallback;
 }
 
 type AbsensiTab = 'hari_ini' | 'riwayat' | 'pengaturan';
@@ -120,6 +130,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
   staffUsers,
   absensiList,
   settings,
+  syncError,
 }) => {
   const isAdmin = currentUser.Role === 'Admin';
   const [activeTab, setActiveTab] = useState<AbsensiTab>('hari_ini');
@@ -463,7 +474,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
             : `Absen masuk berhasil tercatat (${statusKehadiran} · ${jamSekarang}).`,
       });
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message || 'Gagal mengirim absensi masuk.' });
+      setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal mengirim absensi masuk.') });
     } finally {
       setSubmitting(false);
     }
@@ -526,7 +537,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
         text: `Absen pulang berhasil dicatat pada pukul ${jamPulang}.`,
       });
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message || 'Gagal mencatat absen pulang.' });
+      setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal mencatat absen pulang.') });
     } finally {
       setSubmitting(false);
     }
@@ -600,7 +611,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
       setEditRecord(null);
       setNotice({ type: 'success', text: `Data absensi ${editRecord.Nama_Karyawan} diperbarui.` });
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message || 'Gagal memperbarui status absensi.' });
+      setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal memperbarui status absensi.') });
     } finally {
       setSavingEdit(false);
     }
@@ -612,7 +623,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
       setConfirmDeleteId(null);
       setNotice({ type: 'success', text: 'Catatan absensi berhasil dihapus.' });
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message || 'Gagal menghapus absensi.' });
+      setNotice({ type: 'error', text: formatAbsensiError(err, 'Gagal menghapus absensi.') });
     }
   };
 
@@ -712,7 +723,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
     } catch (err) {
       setNotice({
         type: 'error',
-        text: (err as Error).message || 'Gagal menyimpan pengaturan absensi.',
+        text: formatAbsensiError(err, 'Gagal menyimpan pengaturan absensi.'),
       });
     } finally {
       setSavingSettings(false);
@@ -781,6 +792,13 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
           )}
         </div>
       </div>
+
+      {syncError && (
+        <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs sm:text-sm flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{formatAbsensiError(syncError, 'Gagal sinkronisasi data absensi Firestore.')}</span>
+        </div>
+      )}
 
       {notice && (
         <div
