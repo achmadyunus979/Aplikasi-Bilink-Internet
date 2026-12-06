@@ -15,7 +15,12 @@ import {
   Users,
   KeyRound,
 } from 'lucide-react';
-import { activeFirebaseProjectId, auth, googleProvider } from '../firebase.ts';
+import {
+  activeFirebaseDatabaseId,
+  activeFirebaseProjectId,
+  auth,
+  googleProvider,
+} from '../firebase.ts';
 import {
   createFirstAdminStaff,
   loginWithCustomUsername,
@@ -416,6 +421,33 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div className="mb-5 p-4 rounded-xl border border-red-500/40 bg-red-500/10 space-y-3">
                   <div className="text-sm font-semibold text-red-500">Gagal Memuat Ruang Kerja Firebase</div>
                   <p className="text-xs text-red-400 break-words">{workspaceError}</p>
+                  {(workspaceError.includes('Missing or insufficient permissions') ||
+                    workspaceError.includes('permission-denied')) && (
+                    <div className="pt-2 border-t border-red-500/25 space-y-2 text-xs text-[var(--text-secondary)]">
+                      <p className="leading-relaxed">
+                        Project Firebase aktif:{' '}
+                        <code className="px-1.5 py-0.5 rounded border app-surface font-mono text-[11px]">
+                          {activeFirebaseProjectId}
+                        </code>{' '}
+                        (DB:{' '}
+                        <code className="px-1.5 py-0.5 rounded border app-surface font-mono text-[11px]">
+                          {activeFirebaseDatabaseId}
+                        </code>
+                        ). Pastikan seluruh isi file <code className="font-mono">firestore.rules</code>{' '}
+                        dari aplikasi ini sudah di-<strong>Publish</strong> pada menu{' '}
+                        <strong>Firestore Database &rarr; Rules</strong> (bukan hanya potongan atau mode terkunci).
+                      </p>
+                      <a
+                        href={`https://console.firebase.google.com/project/${activeFirebaseProjectId}/firestore/rules`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface text-[11px] font-semibold hover:opacity-85"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>Buka Firestore Rules di Firebase Console</span>
+                      </a>
+                    </div>
+                  )}
                   {onRetryWorkspace && (
                     <button
                       type="button"

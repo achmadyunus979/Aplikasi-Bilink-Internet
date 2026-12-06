@@ -274,7 +274,8 @@ function arraysEqual(a: unknown, b: string[]): boolean {
 
 async function replicateAllowedEmailsToSubcollections(
   ownerUid: string,
-  allowedEmails: string[]
+  allowedEmails: string[],
+  options?: { bestEffort?: boolean }
 ): Promise<void> {
   const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi'] as const;
   const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran'] as const;
@@ -282,24 +283,34 @@ async function replicateAllowedEmailsToSubcollections(
   const ops: Array<{ ref: ReturnType<typeof doc>; withUpdatedAt: boolean }> = [];
 
   for (const sub of subsWithUpdatedAt) {
-    const snap = await getDocs(
-      query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
-    );
-    for (const d of snap.docs) {
-      if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
-        ops.push({ ref: d.ref, withUpdatedAt: true });
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
+      );
+      for (const d of snap.docs) {
+        if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
+          ops.push({ ref: d.ref, withUpdatedAt: true });
+        }
       }
+    } catch (err) {
+      if (!options?.bestEffort) throw err;
+      console.warn(`Lewati sinkronisasi koleksi ${sub}:`, err);
     }
   }
 
   for (const sub of subsWithoutUpdatedAt) {
-    const snap = await getDocs(
-      query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
-    );
-    for (const d of snap.docs) {
-      if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
-        ops.push({ ref: d.ref, withUpdatedAt: false });
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'workspaces', ownerUid, sub), where('ownerUid', '==', ownerUid))
+      );
+      for (const d of snap.docs) {
+        if (!arraysEqual(d.data().allowedEmails, allowedEmails)) {
+          ops.push({ ref: d.ref, withUpdatedAt: false });
+        }
       }
+    } catch (err) {
+      if (!options?.bestEffort) throw err;
+      console.warn(`Lewati sinkronisasi koleksi ${sub}:`, err);
     }
   }
 
@@ -314,7 +325,12 @@ async function replicateAllowedEmailsToSubcollections(
           : { allowedEmails }
       );
     }
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (!options?.bestEffort) throw err;
+      console.warn('Lewati sebagian pembaruan allowedEmails subkoleksi:', err);
+    }
   }
 }
 
@@ -351,9 +367,15 @@ export async function ensureWorkspaceSeeded(
   const canonicalEmail = cleanStr(ownerEmail, 200) || 'user@netbill.local';
   const initialAllowed = [canonicalEmail];
 
+  let wsSnap;
   try {
-    const wsSnap = await getDoc(wsRef);
-    if (!wsSnap.exists()) {
+    wsSnap = await getDoc(wsRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, wsPath);
+  }
+
+  if (!wsSnap.exists()) {
+    try {
       await setDoc(wsRef, {
         ownerUid,
         ownerEmail: canonicalEmail,
@@ -362,219 +384,232 @@ export async function ensureWorkspaceSeeded(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, wsPath);
+    }
 
-      const batch = writeBatch(db);
-      for (const [k, v] of DEFAULT_SETTINGS_ENTRIES) {
-        const sRef = doc(db, 'workspaces', ownerUid, 'pengaturan', k);
-        batch.set(sRef, {
-          key: k,
-          value: v.slice(0, 350000),
-          ownerUid,
-          allowedEmails: initialAllowed,
-          updatedAt: serverTimestamp(),
-        });
-      }
+    const batch = writeBatch(db);
+    for (const [k, v] of DEFAULT_SETTINGS_ENTRIES) {
+      const sRef = doc(db, 'workspaces', ownerUid, 'pengaturan', k);
+      batch.set(sRef, {
+        key: k,
+        value: v.slice(0, 350000),
+        ownerUid,
+        allowedEmails: initialAllowed,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
-      const now = new Date();
-      const ym = (offset: number): string => {
-        const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      };
-      const dateInMonth = (offset: number, day: number): string => {
-        const d = new Date(now.getFullYear(), now.getMonth() + offset, day);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-          d.getDate()
-        ).padStart(2, '0')}`;
-      };
+    const now = new Date();
+    const ym = (offset: number): string => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+    const dateInMonth = (offset: number, day: number): string => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, day);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+    };
 
-      const seedCustomers = [
-        ['PLG-001', 'Budi Santoso', 'Jl. Melati No. 12, RT 02/04', '6281211112201', 'Home 20 Mbps', 150000, 5, 'Aktif'],
-        ['PLG-002', 'Siti Aminah', 'Perum Griya Asri Blok B3', '6281211112202', 'Home 30 Mbps', 200000, 10, 'Aktif'],
-        ['PLG-003', 'Hendra Wijaya', 'Jl. Kenanga No. 88', '6281211112203', 'Gamer 50 Mbps', 300000, 10, 'Isolir'],
-        ['PLG-004', 'Rina Kusuma', 'Komplek Permata Hijau C12', '6281211112204', 'Home 20 Mbps', 150000, 15, 'Aktif'],
-        ['PLG-005', 'Agus Pratama', 'Jl. Ahmad Yani Gg. 3 No. 7', '6281211112205', 'Bisnis 100 Mbps', 450000, 5, 'Aktif'],
-        ['PLG-006', 'Dewi Lestari', 'Perum Taman Sari D9', '6281211112206', 'Home 30 Mbps', 200000, 20, 'Isolir'],
-        ['PLG-007', 'Eko Saputra', 'Jl. Diponegoro No. 19', '6281211112207', 'Home 20 Mbps', 150000, 25, 'Aktif'],
-        ['PLG-008', 'Nurul Hidayah', 'Desa Sukamaju RT 05/01', '6281211112208', 'Lite 10 Mbps', 110000, 12, 'Aktif'],
-        ['PLG-009', 'Fajar Nugroho', 'Jl. Kartini No. 34', '6281211112209', 'Gamer 50 Mbps', 300000, 8, 'Aktif'],
-        ['PLG-010', 'Yuniarti Putri', 'Perum Citra Indah E4', '6281211112210', 'Home 30 Mbps', 200000, 18, 'Nonaktif'],
-      ] as const;
+    const seedCustomers = [
+      ['PLG-001', 'Budi Santoso', 'Jl. Melati No. 12, RT 02/04', '6281211112201', 'Home 20 Mbps', 150000, 5, 'Aktif'],
+      ['PLG-002', 'Siti Aminah', 'Perum Griya Asri Blok B3', '6281211112202', 'Home 30 Mbps', 200000, 10, 'Aktif'],
+      ['PLG-003', 'Hendra Wijaya', 'Jl. Kenanga No. 88', '6281211112203', 'Gamer 50 Mbps', 300000, 10, 'Isolir'],
+      ['PLG-004', 'Rina Kusuma', 'Komplek Permata Hijau C12', '6281211112204', 'Home 20 Mbps', 150000, 15, 'Aktif'],
+      ['PLG-005', 'Agus Pratama', 'Jl. Ahmad Yani Gg. 3 No. 7', '6281211112205', 'Bisnis 100 Mbps', 450000, 5, 'Aktif'],
+      ['PLG-006', 'Dewi Lestari', 'Perum Taman Sari D9', '6281211112206', 'Home 30 Mbps', 200000, 20, 'Isolir'],
+      ['PLG-007', 'Eko Saputra', 'Jl. Diponegoro No. 19', '6281211112207', 'Home 20 Mbps', 150000, 25, 'Aktif'],
+      ['PLG-008', 'Nurul Hidayah', 'Desa Sukamaju RT 05/01', '6281211112208', 'Lite 10 Mbps', 110000, 12, 'Aktif'],
+      ['PLG-009', 'Fajar Nugroho', 'Jl. Kartini No. 34', '6281211112209', 'Gamer 50 Mbps', 300000, 8, 'Aktif'],
+      ['PLG-010', 'Yuniarti Putri', 'Perum Citra Indah E4', '6281211112210', 'Home 30 Mbps', 200000, 18, 'Nonaktif'],
+    ] as const;
 
-      for (const c of seedCustomers) {
-        batch.set(doc(db, 'workspaces', ownerUid, 'pelanggan', c[0]), {
-          idPelanggan: c[0],
-          nama: c[1],
-          alamat: c[2],
-          noWa: c[3],
-          paketInternet: c[4],
-          hargaLangganan: c[5],
-          tanggalJatuhTempo: c[6],
-          statusLayanan: c[7],
+    for (const c of seedCustomers) {
+      batch.set(doc(db, 'workspaces', ownerUid, 'pelanggan', c[0]), {
+        idPelanggan: c[0],
+        nama: c[1],
+        alamat: c[2],
+        noWa: c[3],
+        paketInternet: c[4],
+        hargaLangganan: c[5],
+        tanggalJatuhTempo: c[6],
+        statusLayanan: c[7],
+        ownerUid,
+        allowedEmails: initialAllowed,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    let trxSeq = 1;
+    const methods = ['Tunai', 'Transfer Bank', 'QRIS'] as const;
+    const banks = ['', 'BCA', ''];
+    for (let mOffset = -5; mOffset <= 0; mOffset++) {
+      const bulanTagihan = ym(mOffset);
+      const maxIdx = mOffset === 0 ? 5 : 9;
+      for (let i = 0; i < maxIdx; i++) {
+        const cust = seedCustomers[i];
+        if (cust[7] === 'Nonaktif') continue;
+        const mIdx = (i + Math.abs(mOffset)) % 3;
+        const tgl = dateInMonth(mOffset, Math.min(cust[6], 25));
+        const trxId = `TRX-${tgl.replace(/-/g, '')}-${String(trxSeq++).padStart(3, '0')}`;
+        batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
+          idTransaksi: trxId,
+          tanggalBayar: tgl,
+          bulanTagihan,
+          idPelanggan: cust[0],
+          namaPelanggan: cust[1],
+          nominalBayar: cust[5],
+          metodeBayar: methods[mIdx],
+          bankTujuan: banks[mIdx],
+          petugasPenerima: i % 2 === 0 ? 'Admin Utama' : 'Kasir Lapangan',
+          catatan: 'Pembayaran langganan bulanan',
           ownerUid,
           allowedEmails: initialAllowed,
           createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
         });
       }
+    }
 
-      let trxSeq = 1;
-      const methods = ['Tunai', 'Transfer Bank', 'QRIS'] as const;
-      const banks = ['', 'BCA', ''];
-      for (let mOffset = -5; mOffset <= 0; mOffset++) {
-        const bulanTagihan = ym(mOffset);
-        const maxIdx = mOffset === 0 ? 5 : 9;
-        for (let i = 0; i < maxIdx; i++) {
-          const cust = seedCustomers[i];
-          if (cust[7] === 'Nonaktif') continue;
-          const mIdx = (i + Math.abs(mOffset)) % 3;
-          const tgl = dateInMonth(mOffset, Math.min(cust[6], 25));
-          const trxId = `TRX-${tgl.replace(/-/g, '')}-${String(trxSeq++).padStart(3, '0')}`;
-          batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
-            idTransaksi: trxId,
-            tanggalBayar: tgl,
-            bulanTagihan,
-            idPelanggan: cust[0],
-            namaPelanggan: cust[1],
-            nominalBayar: cust[5],
-            metodeBayar: methods[mIdx],
-            bankTujuan: banks[mIdx],
-            petugasPenerima: i % 2 === 0 ? 'Admin Utama' : 'Kasir Lapangan',
-            catatan: 'Pembayaran langganan bulanan',
-            ownerUid,
-            allowedEmails: initialAllowed,
-            createdAt: serverTimestamp(),
+    let expSeq = 1;
+    for (let mOffset = -5; mOffset <= 0; mOffset++) {
+      const exp1 = `EXP-${String(expSeq++).padStart(3, '0')}`;
+      batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp1), {
+        idPengeluaran: exp1,
+        tanggal: dateInMonth(mOffset, 5),
+        kategori: 'Bandwidth Upstream',
+        keterangan: 'Sewa Dedicated Metro-E 1 Gbps',
+        nominal: 650000,
+        ownerUid,
+        allowedEmails: initialAllowed,
+        createdAt: serverTimestamp(),
+      });
+      const exp2 = `EXP-${String(expSeq++).padStart(3, '0')}`;
+      batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp2), {
+        idPengeluaran: exp2,
+        tanggal: dateInMonth(mOffset, 14),
+        kategori: 'Maintenance Kabel',
+        keterangan: 'Pembelian dropcore, ODP & konektor FO',
+        nominal: 185000,
+        ownerUid,
+        allowedEmails: initialAllowed,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const seedStaffDefaults: Array<{
+      idUser: string;
+      username: string;
+      password: string;
+      namaLengkap: string;
+      role: UserRole;
+    }> = [
+      {
+        idUser: 'USR-001',
+        username: 'admin',
+        password: getDefaultPasswordForStaff('Admin', 'admin'),
+        namaLengkap: 'Administrator ISP',
+        role: 'Admin',
+      },
+      {
+        idUser: 'USR-002',
+        username: 'kasir',
+        password: getDefaultPasswordForStaff('Kasir', 'kasir'),
+        namaLengkap: 'Kasir Loket',
+        role: 'Kasir',
+      },
+      {
+        idUser: 'USR-003',
+        username: 'teknisi',
+        password: getDefaultPasswordForStaff('Teknisi', 'teknisi'),
+        namaLengkap: 'Teknisi Lapangan',
+        role: 'Teknisi',
+      },
+    ];
+
+    for (const s of seedStaffDefaults) {
+      const [pwHash, pwCipher] = await Promise.all([
+        hashStaffPassword(s.password),
+        encryptStaffPassword(ownerUid, s.password),
+      ]);
+      batch.set(doc(db, 'workspaces', ownerUid, 'staff', s.idUser), {
+        idUser: s.idUser,
+        username: s.username,
+        passwordHash: pwHash,
+        passwordCipher: pwCipher,
+        namaLengkap: s.namaLengkap,
+        role: s.role,
+        status: 'Aktif',
+        ownerUid,
+        allowedEmails: initialAllowed,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `${wsPath}/seed`);
+    }
+    return { hasStaff: true, seededDefaultStaff: true };
+  }
+
+  // Backfill allowedEmails on pre-existing workspaces and any legacy subcollection docs
+  const existingData = wsSnap.data();
+  const wsEmail = cleanStr(existingData.ownerEmail || canonicalEmail, 200) || canonicalEmail;
+  let targetAllowed: string[] = Array.isArray(existingData.allowedEmails)
+    ? existingData.allowedEmails.map((e: unknown) => cleanStr(e, 200)).filter(Boolean)
+    : [];
+
+  let needsWsUpdate = targetAllowed.length === 0;
+  if (!targetAllowed.includes(wsEmail)) {
+    targetAllowed = [wsEmail, ...targetAllowed].slice(0, 10);
+    needsWsUpdate = true;
+  }
+  if (auth.currentUser?.uid === ownerUid && canonicalEmail && !targetAllowed.includes(canonicalEmail)) {
+    targetAllowed = [canonicalEmail, ...targetAllowed].slice(0, 10);
+    needsWsUpdate = true;
+  }
+
+  if (needsWsUpdate) {
+    try {
+      await updateDoc(wsRef, {
+        ownerEmail: wsEmail,
+        allowedEmails: targetAllowed,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, wsPath);
+    }
+  }
+
+  await replicateAllowedEmailsToSubcollections(ownerUid, targetAllowed, { bestEffort: true });
+
+  if (auth.currentUser?.uid === ownerUid) {
+    try {
+      const staffSnap = await getDocs(buildMemberListQuery(ownerUid, 'staff'));
+      const newDefaultAdminPw = getDefaultPasswordForStaff('Admin', 'admin');
+      for (const staffDoc of staffSnap.docs) {
+        const sd = staffDoc.data();
+        if (String(sd.username || '').toLowerCase() !== 'admin') continue;
+        const currentHash = String(sd.passwordHash || '');
+        if (currentHash && (await verifyStaffPassword('admin123', currentHash))) {
+          const [pwHash, pwCipher] = await Promise.all([
+            hashStaffPassword(newDefaultAdminPw),
+            encryptStaffPassword(ownerUid, newDefaultAdminPw),
+          ]);
+          await updateDoc(staffDoc.ref, {
+            passwordHash: pwHash,
+            passwordCipher: pwCipher,
+            updatedAt: serverTimestamp(),
           });
         }
       }
-
-      let expSeq = 1;
-      for (let mOffset = -5; mOffset <= 0; mOffset++) {
-        const exp1 = `EXP-${String(expSeq++).padStart(3, '0')}`;
-        batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp1), {
-          idPengeluaran: exp1,
-          tanggal: dateInMonth(mOffset, 5),
-          kategori: 'Bandwidth Upstream',
-          keterangan: 'Sewa Dedicated Metro-E 1 Gbps',
-          nominal: 650000,
-          ownerUid,
-          allowedEmails: initialAllowed,
-          createdAt: serverTimestamp(),
-        });
-        const exp2 = `EXP-${String(expSeq++).padStart(3, '0')}`;
-        batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', exp2), {
-          idPengeluaran: exp2,
-          tanggal: dateInMonth(mOffset, 14),
-          kategori: 'Maintenance Kabel',
-          keterangan: 'Pembelian dropcore, ODP & konektor FO',
-          nominal: 185000,
-          ownerUid,
-          allowedEmails: initialAllowed,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      const seedStaffDefaults: Array<{
-        idUser: string;
-        username: string;
-        password: string;
-        namaLengkap: string;
-        role: UserRole;
-      }> = [
-        {
-          idUser: 'USR-001',
-          username: 'admin',
-          password: getDefaultPasswordForStaff('Admin', 'admin'),
-          namaLengkap: 'Administrator ISP',
-          role: 'Admin',
-        },
-        {
-          idUser: 'USR-002',
-          username: 'kasir',
-          password: getDefaultPasswordForStaff('Kasir', 'kasir'),
-          namaLengkap: 'Kasir Loket',
-          role: 'Kasir',
-        },
-        {
-          idUser: 'USR-003',
-          username: 'teknisi',
-          password: getDefaultPasswordForStaff('Teknisi', 'teknisi'),
-          namaLengkap: 'Teknisi Lapangan',
-          role: 'Teknisi',
-        },
-      ];
-
-      for (const s of seedStaffDefaults) {
-        const [pwHash, pwCipher] = await Promise.all([
-          hashStaffPassword(s.password),
-          encryptStaffPassword(ownerUid, s.password),
-        ]);
-        batch.set(doc(db, 'workspaces', ownerUid, 'staff', s.idUser), {
-          idUser: s.idUser,
-          username: s.username,
-          passwordHash: pwHash,
-          passwordCipher: pwCipher,
-          namaLengkap: s.namaLengkap,
-          role: s.role,
-          status: 'Aktif',
-          ownerUid,
-          allowedEmails: initialAllowed,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-      return { hasStaff: true, seededDefaultStaff: true };
-    } else {
-      // Backfill allowedEmails on pre-existing workspaces and any legacy subcollection docs
-      const existingData = wsSnap.data();
-      const wsEmail = cleanStr(existingData.ownerEmail || canonicalEmail, 200) || canonicalEmail;
-      let targetAllowed: string[] = Array.isArray(existingData.allowedEmails)
-        ? existingData.allowedEmails.map((e: unknown) => cleanStr(e, 200)).filter(Boolean)
-        : [];
-
-      let needsWsUpdate = targetAllowed.length === 0;
-      if (!targetAllowed.includes(wsEmail)) {
-        targetAllowed = [wsEmail, ...targetAllowed].slice(0, 10);
-        needsWsUpdate = true;
-      }
-      if (auth.currentUser?.uid === ownerUid && canonicalEmail && !targetAllowed.includes(canonicalEmail)) {
-        targetAllowed = [canonicalEmail, ...targetAllowed].slice(0, 10);
-        needsWsUpdate = true;
-      }
-
-      if (needsWsUpdate) {
-        await updateDoc(wsRef, {
-          ownerEmail: wsEmail,
-          allowedEmails: targetAllowed,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await replicateAllowedEmailsToSubcollections(ownerUid, targetAllowed);
-
-      if (auth.currentUser?.uid === ownerUid) {
-        const staffSnap = await getDocs(buildMemberListQuery(ownerUid, 'staff'));
-        const newDefaultAdminPw = getDefaultPasswordForStaff('Admin', 'admin');
-        for (const staffDoc of staffSnap.docs) {
-          const sd = staffDoc.data();
-          if (String(sd.username || '').toLowerCase() !== 'admin') continue;
-          const currentHash = String(sd.passwordHash || '');
-          if (currentHash && (await verifyStaffPassword('admin123', currentHash))) {
-            const [pwHash, pwCipher] = await Promise.all([
-              hashStaffPassword(newDefaultAdminPw),
-              encryptStaffPassword(ownerUid, newDefaultAdminPw),
-            ]);
-            await updateDoc(staffDoc.ref, {
-              passwordHash: pwHash,
-              passwordCipher: pwCipher,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `${wsPath}/staff`);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, wsPath);
   }
 
   return { hasStaff: await checkWorkspaceHasStaff(ownerUid), seededDefaultStaff: false };

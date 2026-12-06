@@ -43,6 +43,7 @@ try {
 
 export const db = firestoreInstance;
 export const activeFirebaseProjectId = resolvedFirebaseConfig.projectId;
+export const activeFirebaseDatabaseId = targetDbId || '(default)';
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
