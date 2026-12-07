@@ -7,20 +7,54 @@ export interface FiveSheetPayload {
   Pembayaran: Array<Record<string, unknown>>;
   Pengeluaran: Array<Record<string, unknown>>;
   Pengaturan: Array<Record<string, unknown>>;
+  Absensi?: Array<Record<string, unknown>>;
 }
 
-export function exportAllSheetsToExcel(data: FiveSheetPayload, filenamePrefix = 'NetBill_Pro_Backup'): void {
+export interface FullAppBackupPayload {
+  version: number;
+  appName: string;
+  exportedAt: string;
+  sourceWorkspaceUid?: string;
+  sourceNamaIsp?: string;
+  Pelanggan: Array<Record<string, unknown>>;
+  Pembayaran: Array<Record<string, unknown>>;
+  Pengeluaran: Array<Record<string, unknown>>;
+  Absensi: Array<Record<string, unknown>>;
+  Pengaturan: Array<Record<string, unknown>>;
+  Users: Array<Record<string, unknown>>;
+}
+
+const EXCEL_MAX_CELL_CHARS = 32000;
+
+function sanitizeRowsForExcel(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(row)) {
+      if (typeof val === 'string' && val.length > EXCEL_MAX_CELL_CHARS) {
+        clean[key] = '[DATA_BESAR_GUNAKAN_BACKUP_JSON]';
+      } else {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  });
+}
+
+export function exportAllSheetsToExcel(data: FiveSheetPayload, filenamePrefix = 'Bilink_Pro_Backup'): void {
   const wb = XLSX.utils.book_new();
   const sheetNames: Array<keyof FiveSheetPayload> = [
     'Pelanggan',
     'Pembayaran',
     'Pengeluaran',
+    'Absensi',
     'Pengaturan',
     'Users',
   ];
 
   for (const name of sheetNames) {
-    const rows = data[name] || [];
+    const rawRows = data[name] || [];
+    if (name === 'Absensi' && !data.Absensi) continue;
+    const rows = sanitizeRowsForExcel(rawRows);
     const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{}]);
     XLSX.utils.book_append_sheet(wb, ws, name);
   }
@@ -29,13 +63,43 @@ export function exportAllSheetsToExcel(data: FiveSheetPayload, filenamePrefix = 
   XLSX.writeFile(wb, `${filenamePrefix}_${stamp}.xlsx`);
 }
 
+export function downloadFullAppBackupJson(
+  payload: FullAppBackupPayload,
+  namaIsp = 'Bilink_Pro'
+): string {
+  const safeIsp = String(namaIsp || 'Bilink_Pro')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'Bilink_Pro';
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(
+    now.getHours()
+  )}-${pad(now.getMinutes())}`;
+  const filename = `Backup_Lengkap_${safeIsp}_${stamp}.json`;
+
+  const jsonText = JSON.stringify(payload, null, 2);
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return filename;
+}
+
 export function exportSingleTable(
   rows: Array<Record<string, unknown>>,
   sheetName: string,
   format: 'xlsx' | 'csv' = 'xlsx'
 ): void {
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{}]);
+  const safeRows = format === 'xlsx' ? sanitizeRowsForExcel(rows) : rows;
+  const ws = XLSX.utils.json_to_sheet(safeRows.length > 0 ? safeRows : [{}]);
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const stamp = new Date().toISOString().slice(0, 10);
   if (format === 'csv') {
@@ -113,6 +177,7 @@ export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheet
     'Pelanggan',
     'Pembayaran',
     'Pengeluaran',
+    'Absensi',
     'Pengaturan',
   ];
 
@@ -129,6 +194,7 @@ export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheet
       if ('ID_Pelanggan' in first && 'Paket_Internet' in first) payload.Pelanggan = rows;
       else if ('ID_Transaksi' in first && 'Bulan_Tagihan' in first) payload.Pembayaran = rows;
       else if ('ID_Pengeluaran' in first && 'Kategori' in first) payload.Pengeluaran = rows;
+      else if ('ID_Absensi' in first && 'Status_Kehadiran' in first) payload.Absensi = rows;
       else if ('Key' in first && 'Value' in first) payload.Pengaturan = rows;
       else if ('Username' in first && 'Role' in first) payload.Users = rows;
     }
@@ -136,3 +202,77 @@ export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheet
 
   return payload;
 }
+
+function asRecordArray(val: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(val)) return [];
+  return val.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object');
+}
+
+export async function parseAnyBackupFile(file: File): Promise<{
+  format: 'json' | 'excel';
+  payload: FullAppBackupPayload;
+}> {
+  const lowerName = file.name.toLowerCase();
+  if (lowerName.endsWith('.json') || file.type === 'application/json') {
+    const rawText = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new Error('File JSON backup tidak valid atau rusak.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Format isi file backup JSON tidak dikenali.');
+    }
+    const obj = parsed as Record<string, unknown>;
+    const payload: FullAppBackupPayload = {
+      version: Number(obj.version) || 1,
+      appName: String(obj.appName || 'Bilink Pro'),
+      exportedAt: String(obj.exportedAt || ''),
+      sourceWorkspaceUid: typeof obj.sourceWorkspaceUid === 'string' ? obj.sourceWorkspaceUid : undefined,
+      sourceNamaIsp: typeof obj.sourceNamaIsp === 'string' ? obj.sourceNamaIsp : undefined,
+      Pelanggan: asRecordArray(obj.Pelanggan ?? obj.pelanggan),
+      Pembayaran: asRecordArray(obj.Pembayaran ?? obj.pembayaran),
+      Pengeluaran: asRecordArray(obj.Pengeluaran ?? obj.pengeluaran),
+      Absensi: asRecordArray(obj.Absensi ?? obj.absensi),
+      Pengaturan: asRecordArray(obj.Pengaturan ?? obj.pengaturan),
+      Users: asRecordArray(obj.Users ?? obj.users ?? obj.Staff ?? obj.staff),
+    };
+    const total =
+      payload.Pelanggan.length +
+      payload.Pembayaran.length +
+      payload.Pengeluaran.length +
+      payload.Absensi.length +
+      payload.Pengaturan.length +
+      payload.Users.length;
+    if (total === 0) {
+      throw new Error('File backup JSON kosong atau tidak berisi data aplikasi.');
+    }
+    return { format: 'json', payload };
+  }
+
+  const parsedExcel = await parseExcelOrCsvFile(file);
+  const payload: FullAppBackupPayload = {
+    version: 1,
+    appName: 'Bilink Pro',
+    exportedAt: '',
+    Pelanggan: asRecordArray(parsedExcel.Pelanggan),
+    Pembayaran: asRecordArray(parsedExcel.Pembayaran),
+    Pengeluaran: asRecordArray(parsedExcel.Pengeluaran),
+    Absensi: asRecordArray(parsedExcel.Absensi),
+    Pengaturan: asRecordArray(parsedExcel.Pengaturan),
+    Users: asRecordArray(parsedExcel.Users),
+  };
+  const total =
+    payload.Pelanggan.length +
+    payload.Pembayaran.length +
+    payload.Pengeluaran.length +
+    payload.Absensi.length +
+    payload.Pengaturan.length +
+    payload.Users.length;
+  if (total === 0) {
+    throw new Error('File Excel/CSV tidak berisi sheet atau kolom data yang dikenali.');
+  }
+  return { format: 'excel', payload };
+}
+

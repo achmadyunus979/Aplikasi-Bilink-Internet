@@ -430,6 +430,9 @@ export function buildEscPosReceiptBytes(
   for (const line of wrapCenterLines(footerText, cols)) {
     pushLine(line);
   }
+  for (const line of wrapCenterLines('Powered by Achmadyunus979@gmail.com', cols)) {
+    pushLine(line);
+  }
 
   // Feed 3 lines
   pushBytes(0x1b, 0x64, 0x03);
@@ -470,6 +473,9 @@ export function buildEscPosTestBytes(
   pushLine(divider);
   pushBytes(0x1b, 0x61, 0x01);
   pushLine('Cetak struk siap digunakan.');
+  for (const line of wrapCenterLines('Powered by Achmadyunus979@gmail.com', cols)) {
+    pushLine(line);
+  }
   pushBytes(0x1b, 0x64, 0x03);
 
   return new Uint8Array(chunks);

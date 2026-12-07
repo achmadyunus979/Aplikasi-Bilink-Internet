@@ -221,6 +221,9 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <div className="text-center text-[11px] text-slate-600 space-y-1">
               <div className="font-bold text-slate-900">STATUS: LUNAS</div>
               <div>{footerText}</div>
+              <div className="pt-1 text-[10px] text-slate-500">
+                Powered by Achmadyunus979@gmail.com
+              </div>
             </div>
           </div>
         </div>

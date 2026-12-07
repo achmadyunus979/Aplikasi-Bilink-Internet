@@ -1220,13 +1220,6 @@ export default function App() {
             }
             void triggerWelcomeGreeting(u, ispNama, settings.AI_VOICE_ENABLED !== 'false');
           }}
-          onOpenSampleInvoice={() => {
-            openPublicInvoiceView({
-              workspaceUid: activeWorkspaceUid || undefined,
-              customerId: 'PLG-001',
-              bulan: getCurrentMonth(),
-            });
-          }}
         />
         <OfflineIndicator />
       </>

@@ -42,7 +42,7 @@ import type {
   UserStatus,
   WorkspaceSummary,
 } from '../types.ts';
-import type { FiveSheetPayload } from '../utils/sheetExport.ts';
+import type { FiveSheetPayload, FullAppBackupPayload } from '../utils/sheetExport.ts';
 
 export interface StaffDocRecord extends UserAccount {
   PasswordHash: string;
@@ -2204,60 +2204,275 @@ export async function getPublicInvoiceFromFirestore(
   return getPublicInvoiceByIdFromFirestore(legacyId);
 }
 
-export async function importAllSheetsToFirestore(
-  ownerUid: string,
-  payload: Partial<FiveSheetPayload>
-): Promise<{ users: number; pelanggan: number; pembayaran: number; pengeluaran: number; pengaturan: number }> {
-  const stats = { users: 0, pelanggan: 0, pembayaran: 0, pengeluaran: 0, pengaturan: 0 };
+type QueuedBatchOp =
+  | {
+      type: 'set';
+      ref: ReturnType<typeof doc>;
+      data: Record<string, unknown>;
+      approxBytes: number;
+    }
+  | {
+      type: 'update';
+      ref: ReturnType<typeof doc>;
+      data: Record<string, unknown>;
+      approxBytes: number;
+    };
 
+function estimateDocBytes(data: Record<string, unknown>): number {
+  let bytes = 256;
+  for (const val of Object.values(data)) {
+    if (typeof val === 'string') bytes += val.length * 2;
+    else if (Array.isArray(val)) bytes += val.length * 32;
+    else bytes += 16;
+  }
+  return bytes;
+}
+
+async function commitQueuedWrites(ops: QueuedBatchOp[]): Promise<void> {
+  if (ops.length === 0) return;
+  let batch = writeBatch(db);
+  let opCount = 0;
+  let byteCount = 0;
+
+  for (const op of ops) {
+    if (opCount >= 300 || (opCount > 0 && byteCount + op.approxBytes > 3_500_000)) {
+      await batch.commit();
+      batch = writeBatch(db);
+      opCount = 0;
+      byteCount = 0;
+    }
+    if (op.type === 'set') {
+      batch.set(op.ref, op.data);
+    } else {
+      batch.update(op.ref, op.data);
+    }
+    opCount++;
+    byteCount += op.approxBytes;
+  }
+
+  if (opCount > 0) {
+    await batch.commit();
+  }
+}
+
+export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<FullAppBackupPayload> {
+  const path = `workspaces/${ownerUid}`;
   try {
-    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
-    const [existingCustSnap, existingPaySnap, existingExpSnap, existingStaffSnap] = await Promise.all([
+    const [custSnap, paySnap, expSnap, absensiSnap, settingsSnap, staffSnap] = await Promise.all([
       getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
       getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
       getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'absensi')),
+      getDocs(buildMemberListQuery(ownerUid, 'pengaturan')),
+      getDocs(buildMemberListQuery(ownerUid, 'staff')),
+    ]);
+
+    const pelangganRows = custSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pelanggan: String(d.idPelanggan || docSnap.id),
+          Nama: String(d.nama || ''),
+          Alamat: String(d.alamat || ''),
+          No_WA: String(d.noWa || ''),
+          Paket_Internet: String(d.paketInternet || ''),
+          Harga_Langganan: Number(d.hargaLangganan) || 0,
+          Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
+          Status_Layanan: String(d.statusLayanan || 'Aktif'),
+          Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
+          Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
+        };
+      })
+      .sort((a, b) => a.ID_Pelanggan.localeCompare(b.ID_Pelanggan));
+
+    const pembayaranRows = paySnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Transaksi: String(d.idTransaksi || docSnap.id),
+          Tanggal_Bayar: String(d.tanggalBayar || ''),
+          Bulan_Tagihan: String(d.bulanTagihan || ''),
+          ID_Pelanggan: String(d.idPelanggan || ''),
+          Nama_Pelanggan: String(d.namaPelanggan || ''),
+          Nominal_Bayar: Number(d.nominalBayar) || 0,
+          Metode_Bayar: String(d.metodeBayar || 'Tunai'),
+          Bank_Tujuan: String(d.bankTujuan || ''),
+          Petugas_Penerima: String(d.petugasPenerima || ''),
+          Catatan: String(d.catatan || ''),
+        };
+      })
+      .sort((a, b) => b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar) || b.ID_Transaksi.localeCompare(a.ID_Transaksi));
+
+    const pengeluaranRows = expSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pengeluaran: String(d.idPengeluaran || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          Kategori: String(d.kategori || ''),
+          Keterangan: String(d.keterangan || ''),
+          Nominal: Number(d.nominal) || 0,
+        };
+      })
+      .sort((a, b) => b.Tanggal.localeCompare(a.Tanggal) || b.ID_Pengeluaran.localeCompare(a.ID_Pengeluaran));
+
+    const absensiRows = absensiSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Absensi: String(d.idAbsensi || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          ID_User: String(d.idUser || ''),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Role: String(d.role || 'Kasir'),
+          Status_Kehadiran: String(d.statusKehadiran || 'Hadir'),
+          Jam_Masuk: String(d.jamMasuk || ''),
+          Foto_Masuk: String(d.fotoMasuk || ''),
+          Lat_Masuk: Number(d.latMasuk) || 0,
+          Lng_Masuk: Number(d.lngMasuk) || 0,
+          Jarak_Masuk_Meter: Number(d.jarakMasukMeter) || 0,
+          Lokasi_Mode_Masuk: d.lokasiModeMasuk === 'wajib' ? 'wajib' : 'bebas',
+          Terlambat_Menit: Number(d.terlambatMenit) || 0,
+          Jam_Pulang: String(d.jamPulang || ''),
+          Foto_Pulang: String(d.fotoPulang || ''),
+          Lat_Pulang: Number(d.latPulang) || 0,
+          Lng_Pulang: Number(d.lngPulang) || 0,
+          Jarak_Pulang_Meter: Number(d.jarakPulangMeter) || 0,
+          Catatan: String(d.catatan || ''),
+        };
+      })
+      .sort((a, b) => b.Tanggal.localeCompare(a.Tanggal) || a.Nama_Karyawan.localeCompare(b.Nama_Karyawan));
+
+    const settingsMerged: Record<string, string> = {};
+    for (const [k, v] of DEFAULT_SETTINGS_ENTRIES) settingsMerged[k] = v;
+    for (const docSnap of settingsSnap.docs) {
+      const d = docSnap.data();
+      const k = String(d.key || docSnap.id || '').trim();
+      if (k) settingsMerged[k] = String(d.value ?? '');
+    }
+    const pengaturanRows = Object.entries(settingsMerged)
+      .map(([Key, Value]) => ({ Key, Value }))
+      .sort((a, b) => a.Key.localeCompare(b.Key));
+
+    const usersRows = await Promise.all(
+      staffSnap.docs.map(async (docSnap) => {
+        const d = docSnap.data();
+        const cipher = typeof d.passwordCipher === 'string' ? d.passwordCipher : '';
+        const plainPassword = cipher ? await decryptStaffPassword(ownerUid, cipher) : '';
+        return {
+          ID_User: String(d.idUser || docSnap.id),
+          Username: String(d.username || ''),
+          Nama_Lengkap: String(d.namaLengkap || ''),
+          Role: String(d.role || 'Kasir'),
+          Status: String(d.status || 'Aktif'),
+          ...(plainPassword ? { Password: plainPassword } : {}),
+          PasswordHash: String(d.passwordHash || ''),
+          PasswordCipher: cipher,
+        };
+      })
+    );
+    usersRows.sort((a, b) => a.ID_User.localeCompare(b.ID_User));
+
+    return {
+      version: 1,
+      appName: 'Bilink Pro',
+      exportedAt: new Date().toISOString(),
+      sourceWorkspaceUid: ownerUid,
+      sourceNamaIsp: settingsMerged.NAMA_ISP || 'Bilink Pro',
+      Pelanggan: pelangganRows,
+      Pembayaran: pembayaranRows,
+      Pengeluaran: pengeluaranRows,
+      Absensi: absensiRows,
+      Pengaturan: pengaturanRows,
+      Users: usersRows,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function importAllSheetsToFirestore(
+  ownerUid: string,
+  payload: Partial<FiveSheetPayload> & Partial<FullAppBackupPayload>
+): Promise<{
+  users: number;
+  pelanggan: number;
+  pembayaran: number;
+  pengeluaran: number;
+  absensi: number;
+  pengaturan: number;
+}> {
+  const stats = { users: 0, pelanggan: 0, pembayaran: 0, pengeluaran: 0, absensi: 0, pengaturan: 0 };
+
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const [
+      existingCustSnap,
+      existingPaySnap,
+      existingExpSnap,
+      existingAbsensiSnap,
+      existingSettingsSnap,
+      existingStaffSnap,
+    ] = await Promise.all([
+      getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
+      getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'absensi')),
+      getDocs(buildMemberListQuery(ownerUid, 'pengaturan')),
       getDocs(buildMemberListQuery(ownerUid, 'staff')),
     ]);
 
     const existingCustIds = new Set(existingCustSnap.docs.map((d) => d.id));
     const existingPayIds = new Set(existingPaySnap.docs.map((d) => d.id));
     const existingExpIds = new Set(existingExpSnap.docs.map((d) => d.id));
+    const existingAbsensiMap = new Map(existingAbsensiSnap.docs.map((d) => [d.id, d.data()]));
+    const existingSettingsKeys = new Set(existingSettingsSnap.docs.map((d) => d.id));
     const existingStaffIds = new Set(existingStaffSnap.docs.map((d) => d.id));
 
-    const batch = writeBatch(db);
+    const ops: QueuedBatchOp[] = [];
+    const seenCustIds = new Set<string>();
+    const seenPayIds = new Set<string>();
+    const seenExpIds = new Set<string>();
+    const seenAbsensiIds = new Set<string>();
+    const seenSettingsKeys = new Set<string>();
+    const seenStaffIds = new Set<string>();
 
     if (Array.isArray(payload.Pelanggan)) {
       for (const row of payload.Pelanggan) {
         const id = cleanId(row.ID_Pelanggan || '', 64).toUpperCase();
-        const nama = cleanStr(row.Nama || '', 120);
-        if (!id || id.length < 3 || !nama) continue;
+        const nama = cleanUtf8Str(row.Nama || '', 120);
+        if (!id || id.length < 3 || !nama || seenCustIds.has(id)) continue;
+        seenCustIds.add(id);
+
         const ref = doc(db, 'workspaces', ownerUid, 'pelanggan', id);
         const rawJanji = cleanStr(row.Janji_Bayar || '', 10);
         const janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
-        const catatanJanjiBayar = janjiBayar ? cleanStr(row.Catatan_Janji_Bayar || '', 200) : '';
+        const catatanJanjiBayar = janjiBayar ? cleanUtf8Str(row.Catatan_Janji_Bayar || '', 200) : '';
         const fields = {
           nama,
-          alamat: cleanStr(row.Alamat || '', 300),
+          alamat: cleanUtf8Str(row.Alamat || '', 300),
           noWa: normalizeWaNumber(String(row.No_WA || '')).slice(0, 24),
-          paketInternet: cleanStr(row.Paket_Internet || 'Home 20 Mbps', 100),
+          paketInternet: cleanUtf8Str(row.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
           hargaLangganan: Math.max(0, Number(row.Harga_Langganan) || 0),
-          tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(row.Tanggal_Jatuh_Tempo) || 10))),
+          tanggalJatuhTempo: Math.min(28, Math.max(1, Math.trunc(Math.round(Number(row.Tanggal_Jatuh_Tempo) || 10)))),
           statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(row.Status_Layanan))
             ? String(row.Status_Layanan)
             : 'Aktif',
-          ...(janjiBayar ? { janjiBayar, catatanJanjiBayar } : {}),
+          janjiBayar,
+          catatanJanjiBayar,
           updatedAt: serverTimestamp(),
         };
         if (existingCustIds.has(id)) {
-          batch.update(ref, fields);
+          ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
         } else {
-          batch.set(ref, {
+          const data = {
             idPelanggan: id,
             ...fields,
             ownerUid,
             allowedEmails,
             createdAt: serverTimestamp(),
-          });
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
         }
         stats.pelanggan++;
       }
@@ -2267,27 +2482,44 @@ export async function importAllSheetsToFirestore(
       for (const row of payload.Pembayaran) {
         const trxId = cleanId(row.ID_Transaksi || '', 64);
         const custId = cleanId(row.ID_Pelanggan || '', 64);
-        const bulan = String(row.Bulan_Tagihan || '').trim();
-        if (!trxId || trxId.length < 5 || !custId || custId.length < 3 || !/^\d{4}-\d{2}$/.test(bulan)) {
+        const bulan = cleanStr(row.Bulan_Tagihan || '', 7);
+        if (
+          !trxId ||
+          trxId.length < 5 ||
+          !custId ||
+          custId.length < 3 ||
+          !/^\d{4}-\d{2}$/.test(bulan) ||
+          existingPayIds.has(trxId) ||
+          seenPayIds.has(trxId)
+        ) {
           continue;
         }
-        if (existingPayIds.has(trxId)) continue;
-        batch.set(doc(db, 'workspaces', ownerUid, 'pembayaran', trxId), {
+        seenPayIds.add(trxId);
+
+        const rawTgl = cleanStr(row.Tanggal_Bayar || '', 10);
+        const tanggalBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawTgl) ? rawTgl : getTodayDate();
+        const data = {
           idTransaksi: trxId,
-          tanggalBayar: String(row.Tanggal_Bayar || new Date().toISOString().slice(0, 10)).slice(0, 10),
+          tanggalBayar,
           bulanTagihan: bulan,
           idPelanggan: custId,
-          namaPelanggan: cleanStr(row.Nama_Pelanggan || custId, 120),
+          namaPelanggan: cleanUtf8Str(row.Nama_Pelanggan || custId, 120) || custId,
           nominalBayar: Math.max(0, Number(row.Nominal_Bayar) || 0),
           metodeBayar: ['Tunai', 'Transfer Bank', 'QRIS'].includes(String(row.Metode_Bayar))
             ? String(row.Metode_Bayar)
             : 'Tunai',
-          bankTujuan: cleanStr(row.Bank_Tujuan || '', 120),
-          petugasPenerima: cleanStr(row.Petugas_Penerima || 'Import', 120),
-          catatan: cleanStr(row.Catatan || '', 300),
+          bankTujuan: cleanUtf8Str(row.Bank_Tujuan || '', 120),
+          petugasPenerima: cleanUtf8Str(row.Petugas_Penerima || 'Import', 120) || 'Import',
+          catatan: cleanUtf8Str(row.Catatan || '', 300),
           ownerUid,
           allowedEmails,
           createdAt: serverTimestamp(),
+        };
+        ops.push({
+          type: 'set',
+          ref: doc(db, 'workspaces', ownerUid, 'pembayaran', trxId),
+          data,
+          approxBytes: estimateDocBytes(data),
         });
         stats.pembayaran++;
       }
@@ -2296,26 +2528,117 @@ export async function importAllSheetsToFirestore(
     if (Array.isArray(payload.Pengeluaran)) {
       for (const row of payload.Pengeluaran) {
         const id = cleanId(row.ID_Pengeluaran || '', 64);
-        if (!id || id.length < 3) continue;
+        if (!id || id.length < 3 || seenExpIds.has(id)) continue;
+        seenExpIds.add(id);
+
         const ref = doc(db, 'workspaces', ownerUid, 'pengeluaran', id);
+        const rawTgl = cleanStr(row.Tanggal || '', 10);
         const fields = {
-          tanggal: String(row.Tanggal || new Date().toISOString().slice(0, 10)).slice(0, 10),
-          kategori: cleanStr(row.Kategori || 'Operasional', 100),
-          keterangan: cleanStr(row.Keterangan || '-', 300),
+          tanggal: /^\d{4}-\d{2}-\d{2}$/.test(rawTgl) ? rawTgl : getTodayDate(),
+          kategori: cleanUtf8Str(row.Kategori || 'Operasional', 100) || 'Operasional',
+          keterangan: cleanUtf8Str(row.Keterangan || '-', 300) || '-',
           nominal: Math.max(0, Number(row.Nominal) || 0),
         };
         if (existingExpIds.has(id)) {
-          batch.update(ref, fields);
+          ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
         } else {
-          batch.set(ref, {
+          const data = {
             idPengeluaran: id,
             ...fields,
             ownerUid,
             allowedEmails,
             createdAt: serverTimestamp(),
-          });
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
         }
         stats.pengeluaran++;
+      }
+    }
+
+    if (Array.isArray(payload.Absensi)) {
+      for (const row of payload.Absensi) {
+        const tanggal = cleanStr(row.Tanggal || '', 10);
+        const idUser = cleanId(row.ID_User || '', 64);
+        const rawAbsensiId = cleanId(row.ID_Absensi || (tanggal && idUser ? `${tanggal}_${idUser}` : ''), 80);
+        if (
+          !rawAbsensiId ||
+          rawAbsensiId.length < 10 ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(tanggal) ||
+          !idUser ||
+          seenAbsensiIds.has(rawAbsensiId)
+        ) {
+          continue;
+        }
+        seenAbsensiIds.add(rawAbsensiId);
+
+        const rawJamMasuk = cleanStr(row.Jam_Masuk || '', 8);
+        const jamMasuk = /^\d{2}:\d{2}$/.test(rawJamMasuk) ? rawJamMasuk : '';
+        const rawJamPulang = cleanStr(row.Jam_Pulang || '', 8);
+        const jamPulang = /^\d{2}:\d{2}$/.test(rawJamPulang) ? rawJamPulang : '';
+        const rawFotoMasuk = String(row.Foto_Masuk || '');
+        const fotoMasuk =
+          rawFotoMasuk === '[DATA_BESAR_GUNAKAN_BACKUP_JSON]' ? '' : rawFotoMasuk.slice(0, 300000);
+        const rawFotoPulang = String(row.Foto_Pulang || '');
+        const fotoPulang =
+          rawFotoPulang === '[DATA_BESAR_GUNAKAN_BACKUP_JSON]' ? '' : rawFotoPulang.slice(0, 300000);
+        const latPulang = clampLat(Number(row.Lat_Pulang) || 0);
+        const lngPulang = clampLng(Number(row.Lng_Pulang) || 0);
+        const rawJarakPulang = Number(row.Jarak_Pulang_Meter);
+        const jarakPulangMeter = Number.isFinite(rawJarakPulang) ? Math.max(0, Math.round(rawJarakPulang)) : 0;
+        const catatan = cleanUtf8Str(row.Catatan || '', 300);
+
+        const ref = doc(db, 'workspaces', ownerUid, 'absensi', rawAbsensiId);
+        const existingDoc = existingAbsensiMap.get(rawAbsensiId);
+        if (existingDoc) {
+          if (String(existingDoc.jamPulang || '') === '' && jamPulang !== '') {
+            const updateData = {
+              jamPulang,
+              fotoPulang,
+              latPulang,
+              lngPulang,
+              jarakPulangMeter,
+              catatan,
+              updatedAt: serverTimestamp(),
+            };
+            ops.push({ type: 'update', ref, data: updateData, approxBytes: estimateDocBytes(updateData) });
+            stats.absensi++;
+          }
+          continue;
+        }
+
+        const rawJarakMasuk = Number(row.Jarak_Masuk_Meter);
+        const rawTerlambat = Number(row.Terlambat_Menit);
+        const data = {
+          idAbsensi: rawAbsensiId,
+          tanggal,
+          idUser,
+          namaKaryawan: cleanUtf8Str(row.Nama_Karyawan || idUser, 120) || 'Karyawan',
+          role: ['Admin', 'Kasir', 'Teknisi'].includes(String(row.Role)) ? String(row.Role) : 'Kasir',
+          statusKehadiran: ['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tugas Luar'].includes(
+            String(row.Status_Kehadiran)
+          )
+            ? String(row.Status_Kehadiran)
+            : 'Hadir',
+          jamMasuk,
+          fotoMasuk,
+          latMasuk: clampLat(Number(row.Lat_Masuk) || 0),
+          lngMasuk: clampLng(Number(row.Lng_Masuk) || 0),
+          jarakMasukMeter: Number.isFinite(rawJarakMasuk) ? Math.max(0, Math.round(rawJarakMasuk)) : 0,
+          lokasiModeMasuk: row.Lokasi_Mode_Masuk === 'wajib' ? 'wajib' : 'bebas',
+          terlambatMenit: Number.isFinite(rawTerlambat) ? Math.max(0, Math.trunc(Math.round(rawTerlambat))) : 0,
+          jamPulang,
+          fotoPulang,
+          latPulang,
+          lngPulang,
+          jarakPulangMeter,
+          catatan,
+          ownerUid,
+          allowedEmails,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
+        stats.absensi++;
       }
     }
 
@@ -2326,14 +2649,25 @@ export async function importAllSheetsToFirestore(
           .toUpperCase()
           .replace(/[^A-Z0-9_]/g, '')
           .slice(0, 64);
-        if (!key) continue;
-        batch.set(doc(db, 'workspaces', ownerUid, 'pengaturan', key), {
-          key,
-          value: String(row.Value ?? '').slice(0, 350000),
-          ownerUid,
-          allowedEmails,
-          updatedAt: serverTimestamp(),
-        });
+        const rawVal = String(row.Value ?? '');
+        if (!key || rawVal === '[DATA_BESAR_GUNAKAN_BACKUP_JSON]' || seenSettingsKeys.has(key)) continue;
+        seenSettingsKeys.add(key);
+
+        const value = rawVal.slice(0, 350000);
+        const ref = doc(db, 'workspaces', ownerUid, 'pengaturan', key);
+        if (existingSettingsKeys.has(key)) {
+          const updateData = { value, updatedAt: serverTimestamp() };
+          ops.push({ type: 'update', ref, data: updateData, approxBytes: estimateDocBytes(updateData) });
+        } else {
+          const data = {
+            key,
+            value,
+            ownerUid,
+            allowedEmails,
+            updatedAt: serverTimestamp(),
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
+        }
         stats.pengaturan++;
       }
     }
@@ -2342,36 +2676,57 @@ export async function importAllSheetsToFirestore(
       for (const row of payload.Users) {
         const id = cleanId(row.ID_User || '', 64);
         const username = cleanStr(row.Username || '', 64).toLowerCase().replace(/[^a-z0-9_\-]/g, '');
+        if (!id || id.length < 3 || username.length < 3 || seenStaffIds.has(id)) continue;
+
         const rawPw = String(row.Password || '').trim();
-        if (!id || id.length < 3 || username.length < 3 || rawPw.length < 6) continue;
-        const pwHash = await hashStaffPassword(rawPw);
-        const pwCipher = await encryptStaffPassword(ownerUid, rawPw);
+        const backupHash = String(row.PasswordHash || '').trim();
+        const backupCipher = String(row.PasswordCipher || '').trim();
+
+        let pwHash = '';
+        let pwCipher = '';
+        if (rawPw.length >= 6) {
+          pwHash = await hashStaffPassword(rawPw);
+          pwCipher = await encryptStaffPassword(ownerUid, rawPw);
+        } else if (backupHash.length >= 16 && backupHash.length <= 256) {
+          pwHash = backupHash;
+          pwCipher =
+            payload.sourceWorkspaceUid &&
+            payload.sourceWorkspaceUid === ownerUid &&
+            backupCipher.length <= 512
+              ? backupCipher
+              : '';
+        } else {
+          continue;
+        }
+
+        seenStaffIds.add(id);
         const ref = doc(db, 'workspaces', ownerUid, 'staff', id);
         const fields = {
           username,
           passwordHash: pwHash,
           passwordCipher: pwCipher,
-          namaLengkap: cleanStr(row.Nama_Lengkap || username, 120),
+          namaLengkap: cleanUtf8Str(row.Nama_Lengkap || username, 120) || username,
           role: ['Admin', 'Kasir', 'Teknisi'].includes(String(row.Role)) ? String(row.Role) : 'Kasir',
           status: String(row.Status) === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
           updatedAt: serverTimestamp(),
         };
         if (existingStaffIds.has(id)) {
-          batch.update(ref, fields);
+          ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
         } else {
-          batch.set(ref, {
+          const data = {
             idUser: id,
             ...fields,
             ownerUid,
             allowedEmails,
             createdAt: serverTimestamp(),
-          });
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
         }
         stats.users++;
       }
     }
 
-    await batch.commit();
+    await commitQueuedWrites(ops);
     return stats;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `workspaces/${ownerUid}`);

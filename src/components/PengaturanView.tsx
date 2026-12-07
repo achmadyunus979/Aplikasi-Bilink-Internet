@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Save,
@@ -24,14 +24,25 @@ import {
   Globe,
   RotateCcw,
   Smartphone,
+  Download,
+  FileSpreadsheet,
+  Database,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import {
+  exportFullWorkspaceBackupDoc,
+  importAllSheetsToFirestore,
   updatePengaturanDocs,
   updateWorkspaceAllowedEmails,
   updateWorkspaceSharePasscode,
   verifyWorkspaceSharePasscode,
 } from '../services/firestoreService.ts';
+import {
+  downloadFullAppBackupJson,
+  exportAllSheetsToExcel,
+  parseAnyBackupFile,
+  type FullAppBackupPayload,
+} from '../utils/sheetExport.ts';
 import { getAiVoiceStatus, speakAiText, unlockAudioPlayback } from '../utils/aiVoice.ts';
 import { parseBankList } from '../utils/format.ts';
 import {
@@ -158,6 +169,20 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   const [showUnlockModalInput, setShowUnlockModalInput] = useState(false);
   const [unlockModalError, setUnlockModalError] = useState('');
   const [unlockModalChecking, setUnlockModalChecking] = useState(false);
+
+  // Full 1-click backup & restore states
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupExportingJson, setBackupExportingJson] = useState(false);
+  const [backupExportingExcel, setBackupExportingExcel] = useState(false);
+  const [backupImporting, setBackupImporting] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+  const [pendingBackupImport, setPendingBackupImport] = useState<{
+    fileName: string;
+    format: 'json' | 'excel';
+    payload: FullAppBackupPayload;
+  } | null>(null);
 
   const isAdmin = userRole === 'Admin';
   const isWorkspaceOwner = activeWorkspace ? activeWorkspace.isOwner : true;
@@ -421,6 +446,96 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
       setNotice({ type: 'error', text: (err as Error).message });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExportFullBackupJson = async () => {
+    setBackupExportingJson(true);
+    setBackupFeedback(null);
+    try {
+      const payload = await exportFullWorkspaceBackupDoc(ownerUid);
+      const filename = downloadFullAppBackupJson(
+        payload,
+        namaIsp || payload.sourceNamaIsp || 'Bilink_Pro'
+      );
+      setBackupFeedback({
+        type: 'success',
+        text: `Backup lengkap (${filename}) berhasil diunduh: ${payload.Pelanggan.length} pelanggan, ${payload.Pembayaran.length} pembayaran, ${payload.Pengeluaran.length} pengeluaran, ${payload.Absensi.length} absensi, ${payload.Pengaturan.length} pengaturan, dan ${payload.Users.length} akun staff.`,
+      });
+    } catch (err) {
+      setBackupFeedback({ type: 'error', text: (err as Error).message });
+    } finally {
+      setBackupExportingJson(false);
+    }
+  };
+
+  const handleExportFullBackupExcel = async () => {
+    setBackupExportingExcel(true);
+    setBackupFeedback(null);
+    try {
+      const payload = await exportFullWorkspaceBackupDoc(ownerUid);
+      exportAllSheetsToExcel(
+        {
+          Pelanggan: payload.Pelanggan,
+          Pembayaran: payload.Pembayaran,
+          Pengeluaran: payload.Pengeluaran,
+          Absensi: payload.Absensi,
+          Pengaturan: payload.Pengaturan,
+          Users: payload.Users.map((u) => ({
+            ID_User: u.ID_User,
+            Username: u.Username,
+            Nama_Lengkap: u.Nama_Lengkap,
+            Role: u.Role,
+            Status: u.Status,
+            ...(u.Password ? { Password: u.Password } : {}),
+          })),
+        },
+        'Bilink_Pro_Full_Backup'
+      );
+      setBackupFeedback({
+        type: 'success',
+        text: `Backup Excel 6-Sheet berhasil diunduh (${payload.Pelanggan.length} pelanggan, ${payload.Pembayaran.length} pembayaran, ${payload.Pengeluaran.length} pengeluaran, ${payload.Absensi.length} absensi, ${payload.Pengaturan.length} pengaturan, ${payload.Users.length} user).`,
+      });
+    } catch (err) {
+      setBackupFeedback({ type: 'error', text: (err as Error).message });
+    } finally {
+      setBackupExportingExcel(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBackupFeedback(null);
+    try {
+      const parsed = await parseAnyBackupFile(file);
+      setPendingBackupImport({
+        fileName: file.name,
+        format: parsed.format,
+        payload: parsed.payload,
+      });
+    } catch (err) {
+      setBackupFeedback({ type: 'error', text: (err as Error).message });
+    } finally {
+      if (backupFileInputRef.current) backupFileInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmImportBackup = async () => {
+    if (!pendingBackupImport) return;
+    setBackupImporting(true);
+    setBackupFeedback(null);
+    try {
+      const imported = await importAllSheetsToFirestore(ownerUid, pendingBackupImport.payload);
+      setPendingBackupImport(null);
+      setBackupFeedback({
+        type: 'success',
+        text: `Restore selesai: ${imported.pelanggan} pelanggan, ${imported.pembayaran} pembayaran, ${imported.pengeluaran} pengeluaran, ${imported.absensi} absensi, ${imported.pengaturan} pengaturan, dan ${imported.users} akun staff berhasil dipulihkan ke cloud.`,
+      });
+    } catch (err) {
+      setBackupFeedback({ type: 'error', text: (err as Error).message });
+    } finally {
+      setBackupImporting(false);
     }
   };
 
@@ -1490,6 +1605,71 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
         )}
       </div>
 
+      {isAdmin && (
+        <div className="p-5 rounded-xl border app-surface space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Database className="w-4 h-4 text-emerald-500" />
+                <span>Backup &amp; Restore Semua Data Aplikasi (1 Klik)</span>
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed max-w-2xl">
+                Ekspor atau pulihkan <strong>seluruh data aplikasi</strong> sekaligus: Data Pelanggan, Riwayat Pembayaran, Pengeluaran, Absensi (beserta foto &amp; GPS), Pengaturan (Profil ISP, Daftar Bank, QRIS, Template WA, Printer, Suara AI), dan Akun Staff. Gunakan format <strong>JSON</strong> agar gambar QRIS, foto absensi, dan kata sandi staff tersimpan 100% utuh.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".json,.xlsx,.xls,.csv"
+                onChange={handleSelectBackupFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={backupExportingJson || backupExportingExcel || backupImporting}
+                onClick={handleExportFullBackupJson}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{backupExportingJson ? 'Mengekspor...' : 'Ekspor Semua Data (.json)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={backupExportingJson || backupExportingExcel || backupImporting}
+                onClick={handleExportFullBackupExcel}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border app-surface-muted hover:opacity-85 text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                <span>{backupExportingExcel ? 'Membuat Excel...' : 'Ekspor Excel (.xlsx)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={backupExportingJson || backupExportingExcel || backupImporting}
+                onClick={() => backupFileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{backupImporting ? 'Mengimpor...' : 'Impor Semua Data'}</span>
+              </button>
+            </div>
+          </div>
+
+          {backupFeedback && (
+            <div
+              className={`p-3 rounded-lg border text-xs ${
+                backupFeedback.type === 'success'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                  : 'border-red-500/40 bg-red-500/10 text-red-500'
+              }`}
+            >
+              {backupFeedback.text}
+            </div>
+          )}
+        </div>
+      )}
+
       {isAdmin && onOpenResetMenu && (
         <div className="p-5 rounded-xl border border-red-500/35 bg-red-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -1540,6 +1720,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
                   <div>Mode: Browser / USB</div>
                 </div>
                 <div className="text-[11px] text-slate-600">{thermalFooter}</div>
+                <div className="text-[10px] text-slate-500 pt-1">
+                  Powered by Achmadyunus979@gmail.com
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 px-4 py-3 border-t border-[var(--border-hairline)] no-print">
@@ -1640,6 +1823,99 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingBackupImport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-xl border app-surface overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Database className="w-4 h-4 text-sky-500" />
+                <span>Konfirmasi Impor Semua Data</span>
+              </h3>
+              <button
+                type="button"
+                disabled={backupImporting}
+                onClick={() => setPendingBackupImport(null)}
+                className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer disabled:opacity-50"
+                aria-label="Tutup konfirmasi impor"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-lg border app-surface-muted space-y-1">
+                <div className="font-bold text-[var(--text-primary)] break-all">
+                  {pendingBackupImport.fileName}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Format: {pendingBackupImport.format === 'json' ? 'Backup Lengkap JSON' : 'Excel / CSV'}
+                  {pendingBackupImport.payload.sourceNamaIsp
+                    ? ` · Sumber: ${pendingBackupImport.payload.sourceNamaIsp}`
+                    : ''}
+                </div>
+                {pendingBackupImport.payload.exportedAt && (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Tanggal Backup:{' '}
+                    {new Date(pendingBackupImport.payload.exportedAt).toLocaleString('id-ID')}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Pelanggan</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Pelanggan.length}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Pembayaran</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Pembayaran.length}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Pengeluaran</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Pengeluaran.length}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Absensi</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Absensi.length}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Pengaturan</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Pengaturan.length}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border app-surface-muted flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">Akun Staff</span>
+                  <span className="font-bold">{pendingBackupImport.payload.Users.length}</span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                Data pelanggan, pengeluaran, pengaturan, dan akun staff dengan ID yang sama akan diperbarui, sedangkan data baru serta riwayat pembayaran dan absensi yang belum ada akan ditambahkan ke workspace aktif.
+              </p>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  disabled={backupImporting}
+                  onClick={() => setPendingBackupImport(null)}
+                  className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={backupImporting}
+                  onClick={handleConfirmImportBackup}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{backupImporting ? 'Memulihkan...' : 'Ya, Impor Semua Data'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

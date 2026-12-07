@@ -7,7 +7,6 @@ import {
   Wifi,
   Eye,
   EyeOff,
-  ArrowRight,
   Cloud,
   Copy,
   ExternalLink,
@@ -45,7 +44,6 @@ interface LoginViewProps {
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
   onAuthenticated: (user: UserAccount) => void;
-  onOpenSampleInvoice: () => void;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -66,7 +64,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
   themeMode,
   onThemeChange,
   onAuthenticated,
-  onOpenSampleInvoice,
 }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -651,22 +648,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               )}
             </div>
           )}
-
-          <div className="mt-8 pt-6 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <span className="text-xs text-[var(--text-muted)]">Cek tagihan pelanggan tanpa login?</span>
-            <button
-              type="button"
-              onClick={onOpenSampleInvoice}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Buka Contoh Invoice Publik</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
 
-        <div className="text-xs text-[var(--text-muted)] text-center lg:text-left">
-          Proteksi lockout aktif otomatis setelah 5 kali percobaan gagal.
+        <div className="text-xs text-[var(--text-muted)] text-center lg:text-left space-y-1">
+          <div>Proteksi lockout aktif otomatis setelah 5 kali percobaan gagal.</div>
+          <div>Powered by Achmadyunus979@gmail.com</div>
         </div>
       </div>
     </div>

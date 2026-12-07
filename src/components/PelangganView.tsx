@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -26,7 +27,7 @@ import {
   exportAllSheetsToExcel,
   exportPelangganTemplate,
   exportSingleTable,
-  parseExcelOrCsvFile,
+  parseAnyBackupFile,
 } from '../utils/sheetExport.ts';
 import type {
   Pelanggan,
@@ -76,6 +77,8 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Pelanggan | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -202,12 +205,21 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setNotice(null);
     try {
-      await deletePelangganDoc(ownerUid, id);
-      setNotice({ type: 'success', text: `Pelanggan ${id} dihapus.` });
+      await deletePelangganDoc(ownerUid, deleteTarget.ID_Pelanggan);
+      setNotice({
+        type: 'success',
+        text: `Pelanggan ${deleteTarget.Nama} (${deleteTarget.ID_Pelanggan}) berhasil dihapus.`,
+      });
+      setDeleteTarget(null);
     } catch (err) {
       setNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -240,11 +252,11 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = await parseExcelOrCsvFile(file);
-      const imported = await importAllSheetsToFirestore(ownerUid, parsed);
+      const { payload } = await parseAnyBackupFile(file);
+      const imported = await importAllSheetsToFirestore(ownerUid, payload);
       setNotice({
         type: 'success',
-        text: `Impor selesai: ${imported.pelanggan} pelanggan, ${imported.pembayaran} pembayaran, ${imported.pengeluaran} pengeluaran, ${imported.pengaturan} pengaturan, ${imported.users} user.`,
+        text: `Impor selesai: ${imported.pelanggan} pelanggan, ${imported.pembayaran} pembayaran, ${imported.pengeluaran} pengeluaran, ${imported.absensi} absensi, ${imported.pengaturan} pengaturan, ${imported.users} user.`,
       });
     } catch (err) {
       setNotice({ type: 'error', text: (err as Error).message });
@@ -269,7 +281,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".xlsx,.xls,.csv"
+                accept=".json,.xlsx,.xls,.csv"
                 onChange={handleImportFile}
                 className="hidden"
               />
@@ -445,7 +457,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(c.ID_Pelanggan)}
+                            onClick={() => setDeleteTarget(c)}
                             title="Hapus Pelanggan"
                             className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer"
                           >
@@ -632,6 +644,63 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Customer Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-xl border app-surface overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
+              <div className="flex items-center gap-2 text-red-500">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <h3 className="text-sm font-bold">Konfirmasi Hapus Pelanggan</h3>
+              </div>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-[var(--text-secondary)] leading-relaxed">
+                Apakah Anda yakin ingin menghapus data pelanggan berikut? Data yang sudah dihapus tidak dapat dikembalikan.
+              </p>
+
+              <div className="p-3.5 rounded-lg border border-red-500/30 bg-red-500/5 space-y-1">
+                <div className="font-bold text-sm">{deleteTarget.Nama}</div>
+                <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                  ID: {deleteTarget.ID_Pelanggan} · {deleteTarget.Paket_Internet}
+                </div>
+                {deleteTarget.Alamat && (
+                  <div className="text-[11px] text-[var(--text-muted)]">{deleteTarget.Alamat}</div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDelete()}
+                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {deleting ? 'Menghapus...' : 'Ya, Hapus Pelanggan'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
