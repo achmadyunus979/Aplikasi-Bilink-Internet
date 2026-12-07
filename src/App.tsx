@@ -36,20 +36,35 @@ import {
 } from './services/firestoreService.ts';
 import {
   buildAttendanceVoiceText,
+  buildCustomerVoiceText,
+  buildExpenseVoiceText,
   buildPaymentVoiceText,
+  isCustomerPending,
+  isExpensePending,
   isPaymentCustomerPending,
   markAttendanceVoiceHandled,
+  markCustomerVoiceHandled,
+  markExpenseVoiceHandled,
   markPaymentVoiceHandled,
   speakAiText,
   speakAttendanceAnnouncement,
+  speakCustomerAnnouncement,
+  speakExpenseAnnouncement,
   speakPaymentAnnouncement,
   speakWithBrowserSpeech,
   stopAiAudio,
   unlockAudioPlayback,
   wasAttendanceVoiceHandled,
+  wasCustomerVoiceHandled,
+  wasExpenseVoiceHandled,
   wasPaymentVoiceHandled,
   type AttendanceVoiceEvent,
 } from './utils/aiVoice.ts';
+import {
+  startBackgroundRuntime,
+  stopBackgroundRuntime,
+  updateBackgroundRuntimeName,
+} from './utils/backgroundRuntime.ts';
 import { buildShortInvoiceCode, getCurrentMonth, getTodayDate } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
@@ -286,14 +301,29 @@ export default function App() {
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
   const settingsRef = useRef<Partial<SettingsMap>>(settings);
+  const isAuthenticatedRef = useRef(false);
   useEffect(() => {
     settingsRef.current = settings;
+    updateBackgroundRuntimeName(settings.NAMA_ISP);
   }, [settings]);
+
+  useEffect(() => {
+    const authed = Boolean(firebaseUser && user);
+    isAuthenticatedRef.current = authed;
+    if (authed && settings.AI_VOICE_ENABLED !== 'false') {
+      startBackgroundRuntime(settings.NAMA_ISP);
+    } else {
+      stopBackgroundRuntime();
+    }
+  }, [firebaseUser, user, settings.AI_VOICE_ENABLED, settings.NAMA_ISP]);
 
   useEffect(() => {
     const handleFirstInteraction = () => {
       if (settingsRef.current.AI_VOICE_ENABLED !== 'false') {
         unlockAudioPlayback();
+        if (isAuthenticatedRef.current) {
+          startBackgroundRuntime(settingsRef.current.NAMA_ISP);
+        }
       }
     };
     const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'click', 'keydown'];
@@ -503,7 +533,110 @@ export default function App() {
   useEffect(() => {
     if (!firebaseUser || !user || !activeWorkspaceUid) return;
     const uid = activeWorkspaceUid;
-    const unsub1 = subscribePelanggan(uid, setPelangganList);
+    let pelangganInitialized = false;
+    let prevPelangganMap = new Map<string, Pelanggan>();
+    const unsub1 = subscribePelanggan(uid, (nextList) => {
+      if (!pelangganInitialized) {
+        pelangganInitialized = true;
+        prevPelangganMap = new Map(nextList.map((item) => [item.ID_Pelanggan, item]));
+        setPelangganList(nextList);
+        return;
+      }
+
+      const prevSnapshot = prevPelangganMap;
+      prevPelangganMap = new Map(nextList.map((item) => [item.ID_Pelanggan, item]));
+      setPelangganList(nextList);
+
+      const curSettings = settingsRef.current;
+      if (curSettings.AI_VOICE_ENABLED === 'false') return;
+      const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+      const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
+      const newRemoteCustomers: Pelanggan[] = [];
+      const updatedRemoteCustomers: Array<{
+        cust: Pelanggan;
+        kind: 'status' | 'janji';
+        wasIsolirToActive: boolean;
+      }> = [];
+
+      for (const c of nextList) {
+        const prev = prevSnapshot.get(c.ID_Pelanggan);
+        if (!prev) {
+          if (isCustomerPending(`new:${c.Nama}`) || wasCustomerVoiceHandled(c.ID_Pelanggan)) {
+            markCustomerVoiceHandled(c.ID_Pelanggan);
+            continue;
+          }
+          newRemoteCustomers.push(c);
+        } else if (
+          !isCustomerPending(c.ID_Pelanggan) &&
+          !wasCustomerVoiceHandled(c.ID_Pelanggan)
+        ) {
+          if (prev.Status_Layanan !== c.Status_Layanan) {
+            updatedRemoteCustomers.push({
+              cust: c,
+              kind: 'status',
+              wasIsolirToActive:
+                prev.Status_Layanan === 'Isolir' && c.Status_Layanan === 'Aktif',
+            });
+          } else if (c.Janji_Bayar && prev.Janji_Bayar !== c.Janji_Bayar) {
+            updatedRemoteCustomers.push({
+              cust: c,
+              kind: 'janji',
+              wasIsolirToActive: false,
+            });
+          }
+        }
+      }
+
+      if (newRemoteCustomers.length > 3) {
+        for (const c of newRemoteCustomers) markCustomerVoiceHandled(c.ID_Pelanggan);
+        void speakCustomerAnnouncement(
+          `Perhatian, terdapat ${newRemoteCustomers.length} data pelanggan baru ditambahkan.`,
+          voiceName,
+          engine
+        );
+      } else {
+        for (const c of newRemoteCustomers) {
+          markCustomerVoiceHandled(c.ID_Pelanggan);
+          const text = buildCustomerVoiceText('baru', {
+            nama: c.Nama,
+            paket: c.Paket_Internet,
+            isRemote: true,
+          });
+          void speakCustomerAnnouncement(text, voiceName, engine);
+        }
+      }
+
+      for (const item of updatedRemoteCustomers.slice(0, 3)) {
+        const { cust, kind, wasIsolirToActive } = item;
+        if (wasIsolirToActive) {
+          window.setTimeout(() => {
+            if (
+              wasCustomerVoiceHandled(cust.ID_Pelanggan) ||
+              isCustomerPending(cust.ID_Pelanggan)
+            ) {
+              return;
+            }
+            markCustomerVoiceHandled(cust.ID_Pelanggan);
+            const text = buildCustomerVoiceText('status', {
+              nama: cust.Nama,
+              status: cust.Status_Layanan,
+              isRemote: true,
+            });
+            void speakCustomerAnnouncement(text, voiceName, engine);
+          }, 350);
+        } else {
+          markCustomerVoiceHandled(cust.ID_Pelanggan);
+          const text = buildCustomerVoiceText(kind, {
+            nama: cust.Nama,
+            status: cust.Status_Layanan,
+            janjiBayar: cust.Janji_Bayar || undefined,
+            isRemote: true,
+          });
+          void speakCustomerAnnouncement(text, voiceName, engine);
+        }
+      }
+    });
     let pembayaranInitialized = false;
     let prevPembayaranIds = new Set<string>();
     const unsub2 = subscribePembayaran(uid, (nextList) => {
@@ -519,6 +652,10 @@ export default function App() {
       setPembayaranList(nextList);
 
       if (newPayments.length === 0) return;
+
+      for (const p of newPayments) {
+        markCustomerVoiceHandled(p.ID_Pelanggan, 15_000);
+      }
 
       const curSettings = settingsRef.current;
       if (curSettings.AI_VOICE_ENABLED === 'false') return;
@@ -578,7 +715,59 @@ export default function App() {
         void speakPaymentAnnouncement(text, voiceName, engine);
       }
     });
-    const unsub3 = subscribePengeluaran(uid, setPengeluaranList);
+    let pengeluaranInitialized = false;
+    let prevPengeluaranIds = new Set<string>();
+    const unsub3 = subscribePengeluaran(uid, (nextList) => {
+      if (!pengeluaranInitialized) {
+        pengeluaranInitialized = true;
+        prevPengeluaranIds = new Set(nextList.map((item) => item.ID_Pengeluaran));
+        setPengeluaranList(nextList);
+        return;
+      }
+
+      const newExpenses = nextList.filter((item) => !prevPengeluaranIds.has(item.ID_Pengeluaran));
+      prevPengeluaranIds = new Set(nextList.map((item) => item.ID_Pengeluaran));
+      setPengeluaranList(nextList);
+
+      if (newExpenses.length === 0) return;
+
+      const curSettings = settingsRef.current;
+      if (curSettings.AI_VOICE_ENABLED === 'false') return;
+      const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+      const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
+      const remoteExpenses = newExpenses.filter((exp) => {
+        if (wasExpenseVoiceHandled(exp.ID_Pengeluaran)) return false;
+        if (isExpensePending(exp.Tanggal, exp.Kategori, exp.Nominal)) {
+          markExpenseVoiceHandled([exp.ID_Pengeluaran]);
+          return false;
+        }
+        return true;
+      });
+
+      if (remoteExpenses.length === 0) return;
+      markExpenseVoiceHandled(remoteExpenses.map((e) => e.ID_Pengeluaran));
+
+      if (remoteExpenses.length > 3) {
+        const total = remoteExpenses.reduce((sum, e) => sum + (Number(e.Nominal) || 0), 0);
+        void speakExpenseAnnouncement(
+          `Perhatian, terdapat ${remoteExpenses.length} catatan pengeluaran baru sebesar ${total} rupiah.`,
+          voiceName,
+          engine
+        );
+        return;
+      }
+
+      for (const exp of remoteExpenses) {
+        const text = buildExpenseVoiceText({
+          kategori: exp.Kategori,
+          keterangan: exp.Keterangan,
+          nominal: exp.Nominal,
+          isRemote: true,
+        });
+        void speakExpenseAnnouncement(text, voiceName, engine);
+      }
+    });
     const unsub4 = subscribePengaturan(uid, (map) => {
       const pendingPreLogin = pendingPreLoginThemeRef.current;
       if (pendingPreLogin) {
@@ -882,6 +1071,7 @@ export default function App() {
   const handleSwitchWorkspace = (nextUid: string) => {
     if (!firebaseUser || nextUid === activeWorkspaceUid) return;
     stopAiAudio();
+    stopBackgroundRuntime();
     setWelcomeNotice(null);
     clearStaffSession(firebaseUser.uid);
     setUser(null);
@@ -898,6 +1088,7 @@ export default function App() {
 
   const handleLogoutUser = () => {
     stopAiAudio();
+    stopBackgroundRuntime();
     setWelcomeNotice(null);
     if (firebaseUser) {
       clearStaffSession(firebaseUser.uid);
@@ -910,6 +1101,7 @@ export default function App() {
 
   const handleLogoutGoogle = async () => {
     stopAiAudio();
+    stopBackgroundRuntime();
     setWelcomeNotice(null);
     if (firebaseUser) {
       clearStaffSession(firebaseUser.uid);
@@ -1023,6 +1215,9 @@ export default function App() {
               (settings.NAMA_ISP && settings.NAMA_ISP !== 'NetBill Pro'
                 ? settings.NAMA_ISP
                 : matchedWs?.namaIsp) || 'NetBill Pro';
+            if (settings.AI_VOICE_ENABLED !== 'false') {
+              startBackgroundRuntime(ispNama);
+            }
             void triggerWelcomeGreeting(u, ispNama, settings.AI_VOICE_ENABLED !== 'false');
           }}
           onOpenSampleInvoice={() => {

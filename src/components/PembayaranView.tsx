@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import {
   buildPaymentVoiceText,
+  markCustomerPending,
+  markCustomerVoiceHandled,
   markPaymentCustomerPending,
   markPaymentVoiceHandled,
   speakAiText,
@@ -317,6 +319,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     if (!selectedCustomer || paidConflicts.length > 0 || submitting) return;
     unlockAudioPlayback();
     markPaymentCustomerPending(selectedCustomer.ID_Pelanggan, tanggalBayar);
+    if (selectedCustomer.Status_Layanan === 'Isolir' || selectedCustomer.Janji_Bayar) {
+      markCustomerPending(selectedCustomer.ID_Pelanggan);
+      markCustomerVoiceHandled(selectedCustomer.ID_Pelanggan);
+    }
     setSubmitting(true);
     setFeedback(null);
 

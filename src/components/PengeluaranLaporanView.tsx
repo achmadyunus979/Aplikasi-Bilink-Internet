@@ -10,6 +10,13 @@ import {
 } from 'lucide-react';
 import { createPengeluaranDoc, deletePengeluaranDoc } from '../services/firestoreService.ts';
 import {
+  buildExpenseVoiceText,
+  markExpensePending,
+  speakExpenseAnnouncement,
+  unmarkExpensePending,
+  unlockAudioPlayback,
+} from '../utils/aiVoice.ts';
+import {
   formatBulanLabel,
   formatRupiah,
   formatShortDateId,
@@ -410,18 +417,35 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!keterangan.trim() || nominal <= 0) return;
+    const cleanKet = keterangan.trim();
+    unlockAudioPlayback();
+    markExpensePending(tanggal, kategori, nominal);
     setSaving(true);
     setError('');
     try {
       await createPengeluaranDoc(ownerUid, allExpenses, {
         Tanggal: tanggal,
         Kategori: kategori,
-        Keterangan: keterangan.trim(),
+        Keterangan: cleanKet,
         Nominal: nominal,
       });
+      if (settings?.AI_VOICE_ENABLED !== 'false') {
+        const text = buildExpenseVoiceText({
+          kategori,
+          keterangan: cleanKet,
+          nominal,
+          isRemote: false,
+        });
+        void speakExpenseAnnouncement(
+          text,
+          settings?.AI_VOICE_NAME || 'Kore',
+          settings?.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+        );
+      }
       setKeterangan('');
       setNominal(0);
     } catch (err) {
+      unmarkExpensePending(tanggal, kategori, nominal);
       setError((err as Error).message);
     } finally {
       setSaving(false);

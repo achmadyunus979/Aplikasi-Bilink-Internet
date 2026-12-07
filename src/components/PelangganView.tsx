@@ -14,6 +14,13 @@ import {
   importAllSheetsToFirestore,
   savePelangganDoc,
 } from '../services/firestoreService.ts';
+import {
+  buildCustomerVoiceText,
+  markCustomerPending,
+  speakCustomerAnnouncement,
+  unmarkCustomerPending,
+  unlockAudioPlayback,
+} from '../utils/aiVoice.ts';
 import { formatRupiah, formatShortDateId, normalizeWaNumber } from '../utils/format.ts';
 import {
   exportAllSheetsToExcel,
@@ -110,6 +117,9 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockAudioPlayback();
+    const pendingKey = editingId ? editingId : `new:${form.Nama}`;
+    markCustomerPending(pendingKey);
     setSaving(true);
     setNotice(null);
     try {
@@ -117,15 +127,46 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
         ...form,
         No_WA: normalizeWaNumber(form.No_WA),
       };
+      const voiceEnabled = settings.AI_VOICE_ENABLED !== 'false';
+      const voiceName = settings.AI_VOICE_NAME || 'Kore';
+      const engine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
       if (editingId) {
+        const prevCust = customers.find((c) => c.ID_Pelanggan === editingId);
         await savePelangganDoc(ownerUid, customers, { ...payload, ID_Pelanggan: editingId }, true);
         setNotice({ type: 'success', text: `Data pelanggan ${editingId} berhasil diperbarui & tersinkron.` });
+        if (voiceEnabled && prevCust) {
+          if (payload.Status_Layanan && prevCust.Status_Layanan !== payload.Status_Layanan) {
+            const text = buildCustomerVoiceText('status', {
+              nama: payload.Nama || prevCust.Nama,
+              status: payload.Status_Layanan,
+              isRemote: false,
+            });
+            void speakCustomerAnnouncement(text, voiceName, engine);
+          } else if (payload.Janji_Bayar && prevCust.Janji_Bayar !== payload.Janji_Bayar) {
+            const text = buildCustomerVoiceText('janji', {
+              nama: payload.Nama || prevCust.Nama,
+              janjiBayar: payload.Janji_Bayar,
+              isRemote: false,
+            });
+            void speakCustomerAnnouncement(text, voiceName, engine);
+          }
+        }
       } else {
         await savePelangganDoc(ownerUid, customers, payload, false);
         setNotice({ type: 'success', text: 'Pelanggan baru berhasil ditambahkan ke cloud.' });
+        if (voiceEnabled) {
+          const text = buildCustomerVoiceText('baru', {
+            nama: payload.Nama,
+            paket: payload.Paket_Internet,
+            isRemote: false,
+          });
+          void speakCustomerAnnouncement(text, voiceName, engine);
+        }
       }
       setModalOpen(false);
     } catch (err) {
+      unmarkCustomerPending(pendingKey);
       setNotice({ type: 'error', text: (err as Error).message });
     } finally {
       setSaving(false);
@@ -133,6 +174,9 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   };
 
   const handleQuickStatus = async (cust: Pelanggan, nextStatus: ServiceStatus) => {
+    if (cust.Status_Layanan === nextStatus) return;
+    unlockAudioPlayback();
+    markCustomerPending(cust.ID_Pelanggan);
     try {
       await savePelangganDoc(
         ownerUid,
@@ -140,7 +184,20 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
         { ID_Pelanggan: cust.ID_Pelanggan, Status_Layanan: nextStatus },
         true
       );
+      if (settings.AI_VOICE_ENABLED !== 'false') {
+        const text = buildCustomerVoiceText('status', {
+          nama: cust.Nama,
+          status: nextStatus,
+          isRemote: false,
+        });
+        void speakCustomerAnnouncement(
+          text,
+          settings.AI_VOICE_NAME || 'Kore',
+          settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+        );
+      }
     } catch (err) {
+      unmarkCustomerPending(cust.ID_Pelanggan);
       setNotice({ type: 'error', text: (err as Error).message });
     }
   };

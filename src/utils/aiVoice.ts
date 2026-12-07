@@ -1,5 +1,6 @@
 import { apiFetch } from './api.ts';
-import type { AiVoiceName } from '../types.ts';
+import { showBackgroundNotification } from './backgroundRuntime.ts';
+import type { AiVoiceName, ServiceStatus } from '../types.ts';
 
 let currentAudio: HTMLAudioElement | null = null;
 let currentSource: AudioBufferSourceNode | null = null;
@@ -11,6 +12,8 @@ interface QueuedAnnouncement {
   voiceName: AiVoiceName;
   engine: 'gemini' | 'browser';
   style?: string;
+  notifTitle?: string;
+  notifTag?: string;
 }
 
 const announcementQueue: QueuedAnnouncement[] = [];
@@ -40,7 +43,7 @@ export function unlockAudioPlayback(): void {
       if (!sharedAudioCtx) {
         sharedAudioCtx = new AudioCtx();
       }
-      if (sharedAudioCtx.state === 'suspended') {
+      if (sharedAudioCtx.state !== 'running') {
         void sharedAudioCtx.resume();
       }
       // Prime Web Audio with a silent 1-sample buffer inside user gesture (critical on iOS/Android)
@@ -165,7 +168,7 @@ export async function playBase64Wav(
   // Prefer unlocked AudioContext playback so async TTS responses are never blocked by iframe autoplay rules
   if (sharedAudioCtx) {
     try {
-      if (sharedAudioCtx.state === 'suspended') {
+      if (sharedAudioCtx.state !== 'running') {
         await sharedAudioCtx.resume();
       }
       if (sharedAudioCtx.state === 'running') {
@@ -340,6 +343,9 @@ async function processAnnouncementQueue(): Promise<void> {
 
 export function enqueueAiAnnouncement(item: QueuedAnnouncement): void {
   if (!item.text.trim()) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    showBackgroundNotification(item.notifTitle || 'Bilink.net Pro', item.text, item.notifTag);
+  }
   if (announcementQueue.length >= 4) {
     announcementQueue.shift();
   }
@@ -424,7 +430,13 @@ export async function speakAttendanceAnnouncement(
   engine: 'gemini' | 'browser' = 'gemini'
 ): Promise<void> {
   const style = 'Asisten resepsionis kantor ISP berbahasa Indonesia yang ramah, jelas, dan profesional';
-  enqueueAiAnnouncement({ text, voiceName, engine, style });
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Absensi Karyawan',
+  });
 }
 
 const handledPaymentVoiceKeys = new Map<string, number>();
@@ -509,5 +521,166 @@ export async function speakPaymentAnnouncement(
   engine: 'gemini' | 'browser' = 'gemini'
 ): Promise<void> {
   const style = 'Asisten kasir ISP berbahasa Indonesia yang ramah, jelas, dan profesional';
-  enqueueAiAnnouncement({ text, voiceName, engine, style });
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Pembayaran Masuk',
+  });
+}
+
+// ---------- EXPENSE (PENGELUARAN) VOICE HELPERS ----------
+const handledExpenseVoiceKeys = new Map<string, number>();
+const pendingExpenseKeys = new Map<string, number>();
+
+function makeExpensePendingKey(tanggal: string, kategori: string, nominal: number): string {
+  return `${tanggal.trim().slice(0, 10)}::${kategori.trim().toLowerCase()}::${Math.round(Number(nominal) || 0)}`;
+}
+
+export function markExpensePending(
+  tanggal: string,
+  kategori: string,
+  nominal: number,
+  ttlMs = 20_000
+): void {
+  const now = Date.now();
+  pruneMapEntries(pendingExpenseKeys, now);
+  pendingExpenseKeys.set(makeExpensePendingKey(tanggal, kategori, nominal), now + ttlMs);
+}
+
+export function unmarkExpensePending(tanggal: string, kategori: string, nominal: number): void {
+  pendingExpenseKeys.delete(makeExpensePendingKey(tanggal, kategori, nominal));
+}
+
+export function isExpensePending(tanggal: string, kategori: string, nominal: number): boolean {
+  const now = Date.now();
+  pruneMapEntries(pendingExpenseKeys, now);
+  const exp = pendingExpenseKeys.get(makeExpensePendingKey(tanggal, kategori, nominal));
+  return typeof exp === 'number' && exp > now;
+}
+
+export function markExpenseVoiceHandled(expIds: string[], ttlMs = 45_000): void {
+  const now = Date.now();
+  pruneMapEntries(handledExpenseVoiceKeys, now);
+  for (const id of expIds) {
+    if (id) handledExpenseVoiceKeys.set(id, now + ttlMs);
+  }
+}
+
+export function wasExpenseVoiceHandled(expId: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(handledExpenseVoiceKeys, now);
+  const exp = handledExpenseVoiceKeys.get(expId);
+  return typeof exp === 'number' && exp > now;
+}
+
+export function buildExpenseVoiceText(params: {
+  kategori: string;
+  keterangan?: string;
+  nominal: number;
+  isRemote?: boolean;
+}): string {
+  const kat = params.kategori.trim() || 'Operasional';
+  const ket = params.keterangan?.trim();
+  const nom = Math.max(0, Math.round(Number(params.nominal) || 0));
+  const ketPhrase = ket ? ` untuk ${ket}` : '';
+  if (params.isRemote) {
+    return `Perhatian, pengeluaran baru kategori ${kat}${ketPhrase} sebesar ${nom} rupiah telah dicatat.`;
+  }
+  return `Pengeluaran kategori ${kat} sebesar ${nom} rupiah telah dicatat.`;
+}
+
+export async function speakExpenseAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten keuangan ISP berbahasa Indonesia yang jelas dan profesional';
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Pengeluaran Baru',
+  });
+}
+
+// ---------- CUSTOMER (PELANGGAN) VOICE HELPERS ----------
+const handledCustomerVoiceKeys = new Map<string, number>();
+const pendingCustomerKeys = new Map<string, number>();
+
+export function markCustomerPending(key: string, ttlMs = 20_000): void {
+  const now = Date.now();
+  pruneMapEntries(pendingCustomerKeys, now);
+  pendingCustomerKeys.set(key.trim().toLowerCase(), now + ttlMs);
+}
+
+export function unmarkCustomerPending(key: string): void {
+  pendingCustomerKeys.delete(key.trim().toLowerCase());
+}
+
+export function isCustomerPending(key: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(pendingCustomerKeys, now);
+  const exp = pendingCustomerKeys.get(key.trim().toLowerCase());
+  return typeof exp === 'number' && exp > now;
+}
+
+export function markCustomerVoiceHandled(key: string, ttlMs = 30_000): void {
+  const now = Date.now();
+  pruneMapEntries(handledCustomerVoiceKeys, now);
+  handledCustomerVoiceKeys.set(key, now + ttlMs);
+}
+
+export function wasCustomerVoiceHandled(key: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(handledCustomerVoiceKeys, now);
+  const exp = handledCustomerVoiceKeys.get(key);
+  return typeof exp === 'number' && exp > now;
+}
+
+export function buildCustomerVoiceText(
+  event: 'baru' | 'status' | 'janji',
+  params: {
+    nama: string;
+    paket?: string;
+    status?: ServiceStatus;
+    janjiBayar?: string;
+    isRemote?: boolean;
+  }
+): string {
+  const nama = params.nama.trim() || 'Pelanggan';
+  const isRemote = Boolean(params.isRemote);
+  if (event === 'baru') {
+    const paketPhrase = params.paket ? ` paket ${params.paket}` : '';
+    return isRemote
+      ? `Perhatian, pelanggan baru atas nama ${nama}${paketPhrase} telah ditambahkan.`
+      : `Pelanggan baru atas nama ${nama}${paketPhrase} berhasil ditambahkan.`;
+  }
+  if (event === 'status') {
+    const statusLabel = params.status || 'Aktif';
+    return isRemote
+      ? `Perhatian, status layanan pelanggan ${nama} diubah menjadi ${statusLabel}.`
+      : `Status layanan ${nama} berhasil diubah menjadi ${statusLabel}.`;
+  }
+  const janjiLabel = params.janjiBayar ? ` untuk tanggal ${params.janjiBayar}` : '';
+  return isRemote
+    ? `Perhatian, jadwal janji bayar untuk ${nama}${janjiLabel} telah dicatat.`
+    : `Jadwal janji bayar untuk ${nama}${janjiLabel} telah disimpan.`;
+}
+
+export async function speakCustomerAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten layanan pelanggan ISP berbahasa Indonesia yang ramah dan jelas';
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Update Pelanggan',
+  });
 }

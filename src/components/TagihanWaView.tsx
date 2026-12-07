@@ -17,6 +17,13 @@ import {
   updatePengaturanDocs,
 } from '../services/firestoreService.ts';
 import {
+  buildCustomerVoiceText,
+  markCustomerPending,
+  speakCustomerAnnouncement,
+  unmarkCustomerPending,
+  unlockAudioPlayback,
+} from '../utils/aiVoice.ts';
+import {
   addMonthsToYm,
   buildPublicInvoiceUrl,
   clampDateRangeToMonths,
@@ -251,6 +258,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
 
   const handleSaveJanji = async (clear = false) => {
     if (!janjiModalCustomer) return;
+    unlockAudioPlayback();
+    markCustomerPending(janjiModalCustomer.ID_Pelanggan);
     setSavingJanji(true);
     setJanjiError('');
     try {
@@ -260,8 +269,21 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         clear ? '' : janjiDateInput,
         clear ? '' : janjiNoteInput
       );
+      if (!clear && janjiDateInput && settings.AI_VOICE_ENABLED !== 'false') {
+        const text = buildCustomerVoiceText('janji', {
+          nama: janjiModalCustomer.Nama,
+          janjiBayar: formatShortDateId(janjiDateInput) || janjiDateInput,
+          isRemote: false,
+        });
+        void speakCustomerAnnouncement(
+          text,
+          settings.AI_VOICE_NAME || 'Kore',
+          settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+        );
+      }
       setJanjiModalCustomer(null);
     } catch (err) {
+      unmarkCustomerPending(janjiModalCustomer.ID_Pelanggan);
       setJanjiError((err as Error).message);
     } finally {
       setSavingJanji(false);
