@@ -496,7 +496,11 @@ export const CustomerLocationMap: React.FC<CustomerLocationMapProps> = ({
           <MapPin className="w-7 h-7 text-emerald-500" />
           <div className="text-xs font-semibold text-[var(--text-primary)]">
             {!apiKey
-              ? 'Peta interaktif memerlukan VITE_GOOGLE_MAPS_API_KEY.'
+              ? customerPos
+                ? 'Titik Lokasi Pelanggan Siap Dinavigasi'
+                : mode === 'picker'
+                ? 'Gunakan GPS Sekarang atau tempel link Google Maps'
+                : 'Navigasi via Aplikasi Google Maps Tersedia'
               : 'Peta interaktif Google Maps tidak dapat dimuat saat ini.'}
           </div>
           {customerPos && (

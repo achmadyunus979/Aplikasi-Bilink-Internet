@@ -142,7 +142,7 @@ export const AttendanceMapPicker: React.FC<AttendanceMapPickerProps> = ({
         <MapPin className="w-7 h-7 text-emerald-500" />
         <div className="text-xs font-semibold text-[var(--text-primary)]">
           {!apiKey
-            ? 'Peta interaktif menunggu VITE_GOOGLE_MAPS_API_KEY.'
+            ? 'Lokasi Koordinat GPS Siap'
             : 'Peta Google Maps tidak dapat dimuat saat ini.'}
         </div>
         <p className="text-[11px] text-[var(--text-muted)] max-w-md">

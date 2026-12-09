@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   BarChart3,
+  Bot,
   Camera,
   ChevronDown,
   CreditCard,
@@ -75,6 +76,7 @@ import { TagihanWaView } from './components/TagihanWaView.tsx';
 import { PelangganView } from './components/PelangganView.tsx';
 import { AbsensiView } from './components/AbsensiView.tsx';
 import { PengeluaranLaporanView } from './components/PengeluaranLaporanView.tsx';
+import { ChatAiView } from './components/ChatAiView.tsx';
 import { PengaturanView } from './components/PengaturanView.tsx';
 import { PetugasView } from './components/PetugasView.tsx';
 import { ResetView } from './components/ResetView.tsx';
@@ -101,6 +103,7 @@ type NavKey =
   | 'petugas'
   | 'keuangan'
   | 'laporan'
+  | 'chat-ai'
   | 'pengaturan'
   | 'reset';
 
@@ -143,6 +146,7 @@ const VALID_NAV_KEYS: NavKey[] = [
   'petugas',
   'keuangan',
   'laporan',
+  'chat-ai',
   'pengaturan',
   'reset',
 ];
@@ -1187,6 +1191,7 @@ export default function App() {
       { key: 'petugas', label: 'Username Petugas', icon: UserCog, roles: ['Admin'] },
       { key: 'keuangan', label: 'Keuangan', icon: Wallet, roles: ['Admin'] },
       { key: 'laporan', label: 'Laporan', icon: BarChart3, roles: ['Admin'] },
+      { key: 'chat-ai', label: 'Chat AI Ays979', icon: Bot, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'pengaturan', label: 'Pengaturan', icon: Settings, roles: ['Admin', 'Kasir', 'Teknisi'] },
     ];
     return all.filter((item) => item.roles.includes(role));
@@ -1742,6 +1747,19 @@ export default function App() {
               allTransactions={pembayaranList}
               customers={pelangganList}
               settings={settings}
+            />
+          )}
+
+          {activeNav === 'chat-ai' && (
+            <ChatAiView
+              ownerUid={ownerUid}
+              bulan={bulan}
+              pelangganList={pelangganList}
+              pembayaranList={pembayaranList}
+              pengeluaranList={pengeluaranList}
+              settings={settings}
+              userRole={user.Role}
+              userName={user.Nama_Lengkap}
             />
           )}
 
