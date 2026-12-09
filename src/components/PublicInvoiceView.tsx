@@ -126,7 +126,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
 
   const isPaid = data.status === 'LUNAS';
   const nominal = data.pembayaran ? data.pembayaran.Nominal_Bayar : data.pelanggan.Harga_Langganan;
-  const periodeTagihan = !isPaid ? data.periodeTagihan : undefined;
+  const periodeTagihan = data.periodeTagihan;
   const periodMonths =
     periodeTagihan && periodeTagihan.months.length > 0 ? periodeTagihan.months : [data.bulan];
   const displayBulan = periodMonths[periodMonths.length - 1] || data.bulan;
@@ -138,7 +138,7 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
   const csWa = normalizeWaNumber(data.isp.kontak);
   const waConfirmPeriod = cleanPeriodText;
   const waConfirmText = isPaid
-    ? `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) mengonfirmasi invoice lunas periode ${formatBulanLabel(data.bulan)} (${data.pembayaran?.ID_Transaksi}).`
+    ? `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) mengonfirmasi invoice lunas periode ${cleanPeriodText} (${data.pembayaran?.ID_Transaksi}).`
     : `Halo CS ${data.isp.nama}, saya ${data.pelanggan.Nama} (${data.pelanggan.ID_Pelanggan}) ingin konfirmasi pembayaran tagihan internet periode ${waConfirmPeriod} sebesar ${formatRupiah(nominal)}.`;
   const waHref = csWa ? `https://wa.me/${csWa}?text=${encodeURIComponent(waConfirmText)}` : '#';
 
@@ -190,8 +190,16 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                 {periodHeaderText}
               </div>
               {periodMonths.length > 1 && (
-                <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
-                  Akumulasi {periodMonths.length} bulan belum terbayar
+                <div
+                  className={`text-[11px] font-semibold mt-0.5 ${
+                    isPaid
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {isPaid
+                    ? `Pembayaran Lunas ${periodMonths.length} bulan`
+                    : `Akumulasi ${periodMonths.length} bulan belum terbayar`}
                 </div>
               )}
             </div>
@@ -242,7 +250,9 @@ export const PublicInvoiceView: React.FC<PublicInvoiceViewProps> = ({
                         Layanan Internet {data.pelanggan.Paket_Internet}
                       </div>
                       <div className="text-xs text-[var(--text-muted)]">
-                        Tagihan belum bayar periode {formatBulanLabel(ym)}
+                        {isPaid
+                          ? `Pembayaran lunas periode ${formatBulanLabel(ym)}`
+                          : `Tagihan belum bayar periode ${formatBulanLabel(ym)}`}
                       </div>
                     </div>
                     <div className="text-sm font-bold font-mono tabular-nums">

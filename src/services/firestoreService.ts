@@ -1493,7 +1493,9 @@ export async function syncPublicInvoiceSnapshot(
   const shortId = buildShortInvoiceCode(ownerUid, pelanggan.ID_Pelanggan, bulan);
   const path = `publicInvoices/${shortId}`;
 
-  const validMonths = (billingPeriod?.months || []).filter((m) => /^\d{4}-\d{2}$/.test(m));
+  const validMonths = Array.from(
+    new Set((billingPeriod?.months || []).filter((m) => /^\d{4}-\d{2}$/.test(m)))
+  ).sort();
   const monthsList = validMonths.length > 0 ? validMonths : [bulan];
   const rawSDate = billingPeriod?.startDate || getMonthStartDate(monthsList[0]);
   const rawEDate = billingPeriod?.endDate || getMonthEndDate(monthsList[monthsList.length - 1]);
@@ -1508,15 +1510,20 @@ export async function syncPublicInvoiceSnapshot(
           clampedDates.endDate !== getMonthEndDate(bulan))
     );
 
+  const hasMultiPaidOverride = Boolean(pembayaran && monthsList.length > 1);
+
   const unitHarga = Math.max(
     0,
     Math.round(billingPeriod?.unitHarga ?? pelanggan.Harga_Langganan) || 0
   );
-  const effectiveNominal = pembayaran
-    ? Number(pembayaran.Nominal_Bayar) || 0
-    : billingPeriod?.totalNominal !== undefined
-    ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
-    : Math.max(0, Number(pelanggan.Harga_Langganan) || 0);
+  const effectiveNominal =
+    hasMultiPaidOverride && billingPeriod?.totalNominal !== undefined
+      ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
+      : pembayaran
+      ? Number(pembayaran.Nominal_Bayar) || 0
+      : billingPeriod?.totalNominal !== undefined
+      ? Math.max(0, Number(billingPeriod.totalNominal) || 0)
+      : Math.max(0, Number(pelanggan.Harga_Langganan) || 0);
 
   let encodedRangeTx = cleanStr(pembayaran?.ID_Transaksi || '', 64);
   let encodedUnitPay = cleanStr(pembayaran?.Tanggal_Bayar || '', 16);
@@ -1530,6 +1537,23 @@ export async function syncPublicInvoiceSnapshot(
       joined.length <= 32
         ? joined
         : `${monthsList[0]}..${monthsList[monthsList.length - 1]}#${monthsList.length}`.slice(0, 32);
+  } else if (hasMultiPaidOverride && pembayaran) {
+    const baseTx = cleanStr(pembayaran.ID_Transaksi, 28);
+    let contiguous = true;
+    for (let i = 1; i < monthsList.length; i++) {
+      if (addMonthsToYm(monthsList[i - 1], 1) !== monthsList[i]) {
+        contiguous = false;
+        break;
+      }
+    }
+    const listTag = `L:${monthsList.join(',')}`;
+    const compactTag = `M:${monthsList[0]}#${monthsList.length}`;
+    const unitTag = `@${unitHarga}`;
+    const chosenTag =
+      !contiguous && `${baseTx}|${listTag}${unitTag}`.length <= 64 ? listTag : compactTag;
+    const candidate = `${baseTx}|${chosenTag}${unitTag}`;
+    encodedRangeTx =
+      candidate.length <= 64 ? candidate : `${baseTx}|${compactTag}`.slice(0, 64);
   }
 
   const basePayload = {
@@ -1697,6 +1721,9 @@ export async function createMultiMonthPembayaranDoc(
         custUpdates.janjiBayar = '';
         custUpdates.catatanJanjiBayar = '';
       }
+      if (auth.currentUser?.uid === ownerUid) {
+        custUpdates.allowedEmails = allowedEmails;
+      }
       batch.update(doc(db, 'workspaces', ownerUid, 'pelanggan', pelanggan.ID_Pelanggan), custUpdates);
     }
 
@@ -1712,11 +1739,28 @@ export async function createMultiMonthPembayaranDoc(
     Catatan_Janji_Bayar: hasJanji ? '' : pelanggan.Catatan_Janji_Bayar,
   };
 
+  const sortedTransactions = [...transactions].sort((a, b) =>
+    a.Bulan_Tagihan.localeCompare(b.Bulan_Tagihan)
+  );
+  const coveredMonths = sortedTransactions.map((t) => t.Bulan_Tagihan);
+  const totalPaidNominal = nominalPerBulan * sortedTransactions.length;
+
   await Promise.all(
-    transactions.map((trx) =>
-      syncPublicInvoiceSnapshot(ownerUid, updatedCustomer, trx.Bulan_Tagihan, trx, settings).catch(
-        () => {}
-      )
+    sortedTransactions.map((trx) =>
+      syncPublicInvoiceSnapshot(
+        ownerUid,
+        updatedCustomer,
+        trx.Bulan_Tagihan,
+        trx,
+        settings,
+        sortedTransactions.length > 1
+          ? {
+              months: coveredMonths,
+              totalNominal: totalPaidNominal,
+              unitHarga: nominalPerBulan,
+            }
+          : undefined
+      ).catch(() => {})
     )
   );
 
@@ -2167,6 +2211,8 @@ export async function getPublicInvoiceByIdFromFirestore(
     if (!snap.exists()) return null;
     const d = snap.data();
     let periodeTagihan: PublicInvoiceData['periodeTagihan'];
+    let decodedTxId = String(d.idTransaksi || '');
+    let decodedUnitHarga = Number(d.nominal) || 0;
     const rawTx = String(d.idTransaksi || '');
     if (d.statusBayar !== 'LUNAS' && rawTx.startsWith('RNG:')) {
       const [sDate = '', eDate = ''] = rawTx.slice(4).split('..');
@@ -2193,12 +2239,45 @@ export async function getPublicInvoiceByIdFromFirestore(
         months = [String(d.bulan)];
       }
       const clampedDecoded = clampDateRangeToMonths(sDate, eDate, months);
+      decodedUnitHarga =
+        Number.isFinite(parsedUnit) && parsedUnit >= 0 ? parsedUnit : Number(d.nominal) || 0;
       periodeTagihan = {
         startDate: clampedDecoded.startDate,
         endDate: clampedDecoded.endDate,
         months,
-        unitHarga: Number.isFinite(parsedUnit) && parsedUnit >= 0 ? parsedUnit : Number(d.nominal) || 0,
+        unitHarga: decodedUnitHarga,
       };
+    } else if (d.statusBayar === 'LUNAS' && (rawTx.includes('|M:') || rawTx.includes('|L:'))) {
+      const pipeIdx = rawTx.indexOf('|');
+      decodedTxId = rawTx.slice(0, pipeIdx);
+      const metaRaw = rawTx.slice(pipeIdx + 1);
+      const [monthsPart, unitPart] = metaRaw.split('@');
+      let months: string[] = [];
+      if (monthsPart.startsWith('M:')) {
+        const [startYm = '', countStr = '1'] = monthsPart.slice(2).split('#');
+        const count = Math.min(12, Math.max(1, Number(countStr) || 1));
+        if (/^\d{4}-\d{2}$/.test(startYm)) {
+          months = getMonthRange(startYm, count);
+        }
+      } else if (monthsPart.startsWith('L:')) {
+        months = monthsPart
+          .slice(2)
+          .split(',')
+          .map((m) => m.trim())
+          .filter((m) => /^\d{4}-\d{2}$/.test(m));
+      }
+      if (months.length > 0) {
+        const parsedUnit = unitPart !== undefined ? Number(unitPart) : NaN;
+        const fallbackUnit = Math.round((Number(d.nominal) || 0) / months.length);
+        decodedUnitHarga =
+          Number.isFinite(parsedUnit) && parsedUnit >= 0 ? parsedUnit : fallbackUnit;
+        periodeTagihan = {
+          startDate: getMonthStartDate(months[0]),
+          endDate: getMonthEndDate(months[months.length - 1]),
+          months,
+          unitHarga: decodedUnitHarga,
+        };
+      }
     }
 
     return {
@@ -2208,7 +2287,7 @@ export async function getPublicInvoiceByIdFromFirestore(
         Alamat: '',
         No_WA: '',
         Paket_Internet: String(d.paketInternet),
-        Harga_Langganan: Number(d.nominal) || 0,
+        Harga_Langganan: decodedUnitHarga,
         Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
         Status_Layanan: d.statusLayanan as ServiceStatus,
       },
@@ -2218,7 +2297,7 @@ export async function getPublicInvoiceByIdFromFirestore(
       pembayaran:
         d.statusBayar === 'LUNAS'
           ? {
-              ID_Transaksi: String(d.idTransaksi),
+              ID_Transaksi: decodedTxId,
               Tanggal_Bayar: String(d.tanggalBayar),
               Bulan_Tagihan: String(d.bulan),
               ID_Pelanggan: String(d.idPelanggan),

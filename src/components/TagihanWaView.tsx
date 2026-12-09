@@ -32,6 +32,7 @@ import {
   formatInvoicePeriodLabel,
   formatRupiah,
   formatShortDateId,
+  getCurrentMonth,
   getMonthEndDate,
   getMonthsBetweenDates,
   getMonthStartDate,
@@ -362,6 +363,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
             nominal: totalNominal,
             startDate: sDate,
             endDate: eDate,
+            months: allMonths,
           }
     );
 
@@ -453,17 +455,19 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
   };
 
   const syncRowInvoiceSnapshot = (row: (typeof rows)[number]) => {
+    const targetMonths =
+      row.statusTagihan === 'BELUM' ? row.unpaidMonths : row.allMonths;
     return syncPublicInvoiceSnapshot(
       ownerUid,
       row.pelanggan,
       row.invoiceBulan,
       row.trx,
       settings,
-      row.statusTagihan === 'BELUM'
+      row.statusTagihan === 'BELUM' || targetMonths.length > 1
         ? {
             startDate: row.startDate,
             endDate: row.endDate,
-            months: row.unpaidMonths,
+            months: targetMonths,
             totalNominal: row.totalNominal,
             unitHarga: row.pelanggan.Harga_Langganan,
           }
@@ -496,7 +500,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="month"
             value={bulan}
@@ -504,6 +508,15 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
             aria-label="Pilih bulan tagihan"
             className="px-3 py-2 rounded-lg border app-surface text-xs font-mono"
           />
+          {bulan !== getCurrentMonth() && (
+            <button
+              type="button"
+              onClick={() => onBulanChange(getCurrentMonth())}
+              className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+            >
+              Ke Bulan Ini ({formatBulanLabel(getCurrentMonth())})
+            </button>
+          )}
 
           <div className="flex items-center p-1 rounded-lg border app-surface-muted">
             <button
@@ -682,6 +695,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                           nominal: totalNominal,
                           startDate,
                           endDate,
+                          months: allMonths,
                         }
                   );
                   const waNum = normalizeWaNumber(pelanggan.No_WA);
@@ -720,13 +734,20 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                           }`}
                         >
                           {statusTagihan === 'LUNAS'
-                            ? `Lunas (${trx?.ID_Transaksi || formatBulanLabel(invoiceBulan)})`
+                            ? paidMonthsInRange.length > 1
+                              ? `Lunas (${paidMonthsInRange.length} bulan)`
+                              : `Lunas (${trx?.ID_Transaksi || formatBulanLabel(invoiceBulan)})`
                             : unpaidMonths.length > 1
                             ? `Belum Bayar (${unpaidMonths.length} bulan)`
                             : allMonths.length > 1
                             ? `Belum Bayar (${formatBulanLabel(unpaidMonths[0])})`
                             : 'Belum Bayar'}
                         </span>
+                        {statusTagihan === 'LUNAS' && paidMonthsInRange.length > 1 && (
+                          <div className="text-[11px] text-emerald-600/90 dark:text-emerald-400/90 mt-0.5">
+                            {paidMonthsInRange.map((ym) => formatBulanLabel(ym)).join(', ')}
+                          </div>
+                        )}
                         {statusTagihan === 'BELUM' && unpaidMonths.length > 1 && (
                           <div className="text-[11px] text-amber-600/90 dark:text-amber-400/90 mt-0.5">
                             {unpaidMonths.map((ym) => formatBulanLabel(ym)).join(', ')}
@@ -746,9 +767,10 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
                         <div>{formatRupiah(totalNominal)}</div>
-                        {statusTagihan === 'BELUM' && unpaidMonths.length > 1 && (
+                        {(statusTagihan === 'BELUM' ? unpaidMonths.length : paidMonthsInRange.length) > 1 && (
                           <div className="text-[10px] font-normal text-[var(--text-muted)]">
-                            {unpaidMonths.length} × {formatRupiah(pelanggan.Harga_Langganan)}
+                            {statusTagihan === 'BELUM' ? unpaidMonths.length : paidMonthsInRange.length} ×{' '}
+                            {formatRupiah(pelanggan.Harga_Langganan)}
                           </div>
                         )}
                       </td>
@@ -1088,6 +1110,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     {formatShortDateId(modalRangePreview.endDate)} ·{' '}
                     {modalRangePreview.effectiveUnpaid.length > 0
                       ? modalRangePreview.effectiveUnpaid.map((ym) => formatBulanLabel(ym)).join(', ')
+                      : modalRangePreview.allMonths.length > 1
+                      ? `Semua lunas (${modalRangePreview.allMonths.map((ym) => formatBulanLabel(ym)).join(', ')})`
                       : 'Semua lunas'}
                   </div>
                 </div>
@@ -1145,6 +1169,14 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                             totalNominal: modalRangePreview.totalNominal,
                             unitHarga: rangeModalCustomer.Harga_Langganan,
                           }
+                        : modalRangePreview.allMonths.length > 1
+                        ? {
+                            startDate: modalRangePreview.startDate,
+                            endDate: modalRangePreview.endDate,
+                            months: modalRangePreview.allMonths,
+                            totalNominal: modalRangePreview.totalNominal,
+                            unitHarga: rangeModalCustomer.Harga_Langganan,
+                          }
                         : undefined
                     ).catch(() => {});
                     navigator.clipboard.writeText(modalRangePreview.invoiceUrl).then(() => {
@@ -1194,6 +1226,14 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                               startDate: modalRangePreview.startDate,
                               endDate: modalRangePreview.endDate,
                               months: modalRangePreview.effectiveUnpaid,
+                              totalNominal: modalRangePreview.totalNominal,
+                              unitHarga: rangeModalCustomer.Harga_Langganan,
+                            }
+                          : modalRangePreview.allMonths.length > 1
+                          ? {
+                              startDate: modalRangePreview.startDate,
+                              endDate: modalRangePreview.endDate,
+                              months: modalRangePreview.allMonths,
                               totalNominal: modalRangePreview.totalNominal,
                               unitHarga: rangeModalCustomer.Harga_Langganan,
                             }

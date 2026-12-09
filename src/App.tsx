@@ -174,6 +174,34 @@ function safeStorageRemove(key: string): void {
   }
 }
 
+function readSavedBulanForCurrentCalendar(uid: string): string | null {
+  const raw = safeStorageGet(`${BULAN_STORAGE_PREFIX}${uid}`);
+  if (!raw) return null;
+  const currentRealMonth = getCurrentMonth();
+  try {
+    const parsed = JSON.parse(raw) as { bulan?: unknown; realMonth?: unknown };
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.realMonth === currentRealMonth &&
+      typeof parsed.bulan === 'string' &&
+      /^\d{4}-\d{2}$/.test(parsed.bulan)
+    ) {
+      return parsed.bulan;
+    }
+  } catch {
+    // Legacy plain YYYY-MM strings from earlier months should roll over to current month
+  }
+  return null;
+}
+
+function saveBulanForCurrentCalendar(uid: string, targetBulan: string): void {
+  safeStorageSet(
+    `${BULAN_STORAGE_PREFIX}${uid}`,
+    JSON.stringify({ bulan: targetBulan, realMonth: getCurrentMonth() })
+  );
+}
+
 function readUnlockedShareMap(fbUid: string): Record<string, string> {
   try {
     const raw = safeStorageGet(`${SHARE_UNLOCK_PREFIX}${fbUid}`);
@@ -502,7 +530,7 @@ export default function App() {
       const savedWs = safeStorageGet(`netbill_ws_${fbUser.uid}`) || fbUser.uid;
       const savedStaff = readSavedStaffSession(fbUser.uid, savedWs);
       const savedNav = safeStorageGet(`${NAV_STORAGE_PREFIX}${fbUser.uid}`) as NavKey | null;
-      const savedBulan = safeStorageGet(`${BULAN_STORAGE_PREFIX}${fbUser.uid}`);
+      const savedBulan = readSavedBulanForCurrentCalendar(fbUser.uid);
 
       setUnlockedShareMap(readUnlockedShareMap(fbUser.uid));
       setSelectedWorkspaceUid(savedWs);
@@ -513,9 +541,7 @@ export default function App() {
       if (savedNav && VALID_NAV_KEYS.includes(savedNav)) {
         setActiveNav(savedNav);
       }
-      if (savedBulan && /^\d{4}-\d{2}$/.test(savedBulan)) {
-        setBulan(savedBulan);
-      }
+      setBulan(savedBulan || getCurrentMonth());
 
       setFirebaseUser(fbUser);
       setAuthReady(true);
@@ -924,7 +950,7 @@ export default function App() {
 
   useEffect(() => {
     if (!firebaseUser || !user) return;
-    safeStorageSet(`${BULAN_STORAGE_PREFIX}${firebaseUser.uid}`, bulan);
+    saveBulanForCurrentCalendar(firebaseUser.uid, bulan);
   }, [firebaseUser?.uid, user?.ID_User, bulan]);
 
   const isWorkspaceUnlocked = useCallback(
@@ -1753,7 +1779,7 @@ export default function App() {
                 const freshMonth = getCurrentMonth();
                 setBulan(freshMonth);
                 if (firebaseUser) {
-                  safeStorageSet(`${BULAN_STORAGE_PREFIX}${firebaseUser.uid}`, freshMonth);
+                  saveBulanForCurrentCalendar(firebaseUser.uid, freshMonth);
                   safeStorageSet(`${NAV_STORAGE_PREFIX}${firebaseUser.uid}`, 'dashboard');
                 }
                 if (deletedAllStaff) {

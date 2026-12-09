@@ -463,6 +463,7 @@ export function compileWaTemplate(
     startDate?: string;
     endDate?: string;
     unpaidMonths?: string[];
+    months?: string[];
   }
 ): string {
   const banks = parseBankList(settings.DAFTAR_BANK);
@@ -492,6 +493,8 @@ export function compileWaTemplate(
   const targetMonths =
     overrides?.unpaidMonths && overrides.unpaidMonths.length > 0
       ? overrides.unpaidMonths
+      : overrides?.months && overrides.months.length > 0
+      ? overrides.months
       : [bulan];
   const lastTargetMonth = targetMonths[targetMonths.length - 1] || bulan;
 

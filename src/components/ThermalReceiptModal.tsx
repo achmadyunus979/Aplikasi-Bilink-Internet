@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bluetooth, MessageCircle, Printer, X } from 'lucide-react';
+import { syncPublicInvoiceSnapshot } from '../services/firestoreService.ts';
 import {
   compileWaTemplate,
   formatBulanLabel,
@@ -47,12 +48,15 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     'Terima kasih atas kepercayaan Anda. Simpan struk ini sebagai bukti sah.';
 
   const items = transactions && transactions.length > 0 ? transactions : [pembayaran];
-  const primary = items[0];
-  const isMulti = items.length > 1;
-  const totalBayar = items.reduce((acc, item) => acc + Number(item.Nominal_Bayar || 0), 0);
-  const periodeLabel = formatMultiBulanLabel(items.map((item) => item.Bulan_Tagihan));
+  const sortedItems = [...items].sort((a, b) => a.Bulan_Tagihan.localeCompare(b.Bulan_Tagihan));
+  const primary = sortedItems[0];
+  const latestItem = sortedItems[sortedItems.length - 1];
+  const isMulti = sortedItems.length > 1;
+  const totalBayar = sortedItems.reduce((acc, item) => acc + Number(item.Nominal_Bayar || 0), 0);
+  const coveredMonths = sortedItems.map((item) => item.Bulan_Tagihan);
+  const periodeLabel = formatMultiBulanLabel(coveredMonths);
   const trxSummary = isMulti
-    ? `${items[0].ID_Transaksi} s/d ${items[items.length - 1].ID_Transaksi}`
+    ? `${primary.ID_Transaksi} s/d ${latestItem.ID_Transaksi}`
     : primary.ID_Transaksi;
 
   const dummyCustomer: Pelanggan = pelanggan || {
@@ -66,21 +70,44 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     Status_Layanan: 'Aktif',
   };
 
+  useEffect(() => {
+    if (!ownerUid || !isMulti) return;
+    const unitHarga = Math.max(
+      0,
+      Math.round(Number(latestItem.Nominal_Bayar) || totalBayar / sortedItems.length)
+    );
+    void Promise.all(
+      sortedItems.map((item) =>
+        syncPublicInvoiceSnapshot(
+          ownerUid,
+          dummyCustomer,
+          item.Bulan_Tagihan,
+          item,
+          settings,
+          {
+            months: coveredMonths,
+            totalNominal: totalBayar,
+            unitHarga,
+          }
+        ).catch(() => {})
+      )
+    );
+  }, [ownerUid, isMulti, primary.ID_Transaksi, latestItem.ID_Transaksi, latestItem.Bulan_Tagihan, totalBayar]);
+
   const waText = compileWaTemplate(
     settings.TEMPLATE_LUNAS_WA ||
       'Terima kasih *{nama}*, pembayaran periode *{bulan}* sebesar *{nominal}* telah diterima ({trx}).',
     dummyCustomer,
-    primary.Bulan_Tagihan,
+    latestItem.Bulan_Tagihan,
     settings,
-    primary,
+    latestItem,
     ownerUid,
-    isMulti
-      ? {
-          bulanLabel: periodeLabel,
-          nominal: totalBayar,
-          trxText: trxSummary,
-        }
-      : undefined
+    {
+      bulanLabel: isMulti ? periodeLabel : undefined,
+      nominal: totalBayar,
+      trxText: trxSummary,
+      months: coveredMonths,
+    }
   );
   const waNum = normalizeWaNumber(dummyCustomer.No_WA);
   const waHref = waNum ? `https://wa.me/${waNum}?text=${encodeURIComponent(waText)}` : '';
@@ -89,7 +116,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     setBtPrinting(true);
     setBtStatus(null);
     try {
-      const bytes = buildEscPosReceiptBytes(items, dummyCustomer, settings, paperWidth);
+      const bytes = buildEscPosReceiptBytes(sortedItems, dummyCustomer, settings, paperWidth);
       const connected = await printEscPosToBluetooth(bytes, settings.THERMAL_BT_DEVICE_ID);
       setBtStatus({
         type: 'success',
@@ -113,12 +140,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     : 'Belum ada printer Bluetooth';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-xl border app-surface overflow-hidden">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm p-3 sm:p-4">
+      <div className="min-h-full flex items-center justify-center">
+      <div className="w-full max-w-lg rounded-xl border app-surface overflow-hidden my-4">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] no-print">
           <div>
             <h3 className="text-sm font-bold">
-              {isMulti ? `Struk Pembayaran (${items.length} Bulan)` : 'Struk Pembayaran Thermal'}
+              {isMulti ? `Struk Pembayaran (${sortedItems.length} Bulan)` : 'Struk Pembayaran Thermal'}
             </h3>
             <p className="text-[11px] text-[var(--text-muted)]">
               Ukuran {paperWidth} · {activePrinterLabel}
@@ -203,8 +231,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
             {isMulti && (
               <div className="space-y-1 border-b border-dashed border-slate-400 pb-3 mb-3">
-                <div className="text-[11px] font-bold text-slate-700">Rincian {items.length} Bulan:</div>
-                {items.map((item) => (
+                <div className="text-[11px] font-bold text-slate-700">Rincian {sortedItems.length} Bulan:</div>
+                {sortedItems.map((item) => (
                   <div key={item.ID_Transaksi} className="flex justify-between gap-2 text-[11px]">
                     <span className="truncate">{formatBulanLabel(item.Bulan_Tagihan)}</span>
                     <span className="font-semibold shrink-0">{formatRupiah(item.Nominal_Bayar)}</span>
@@ -263,6 +291,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <span>Print Thermal ({paperWidth})</span>
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

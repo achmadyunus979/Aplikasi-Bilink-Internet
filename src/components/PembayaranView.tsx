@@ -32,6 +32,8 @@ import {
   formatMultiBulanLabel,
   formatRupiah,
   formatShortDateId,
+  formatUserFriendlyError,
+  getCurrentMonth,
   getMonthRange,
   getTodayDate,
   parseBankList,
@@ -257,11 +259,28 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     );
   }, [transactions, trxSearch]);
 
+  const currentRealMonth = getCurrentMonth();
+
+  // Auto-select single matching customer when searching (prevents nominal staying 0 on 1-result search)
+  useEffect(() => {
+    const q = customerSearch.trim();
+    if (q.length < 2 || filteredCustomers.length !== 1) return;
+    const onlyMatch = filteredCustomers[0];
+    if (onlyMatch.ID_Pelanggan !== selectedId) {
+      setSelectedId(onlyMatch.ID_Pelanggan);
+      setNominal(Math.max(0, Number(onlyMatch.Harga_Langganan) || 0));
+      setFeedback(null);
+    }
+  }, [customerSearch, filteredCustomers, selectedId]);
+
   const handleSelectCustomer = (cust: Pelanggan) => {
+    const switchingCustomer = Boolean(selectedId && selectedId !== cust.ID_Pelanggan);
     setSelectedId(cust.ID_Pelanggan);
-    setNominal(cust.Harga_Langganan);
-    setPayMonth(bulan);
-    setMonthCount(1);
+    setNominal(Math.max(0, Number(cust.Harga_Langganan) || 0));
+    if (switchingCustomer) {
+      setPayMonth(bulan);
+      setMonthCount(1);
+    }
     setFeedback(null);
   };
 
@@ -291,14 +310,32 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     }
   };
 
+  const resolveReceiptGroup = (trx: Pembayaran): Pembayaran[] => {
+    const multiMatch = trx.Catatan?.match(/\((\d+)\/(\d+)\s+bln\)$/);
+    if (!multiMatch) return [trx];
+    const totalBln = Number(multiMatch[2]);
+    if (!Number.isFinite(totalBln) || totalBln <= 1) return [trx];
+    const group = allTransactions
+      .filter(
+        (p) =>
+          p.ID_Pelanggan === trx.ID_Pelanggan &&
+          p.Tanggal_Bayar === trx.Tanggal_Bayar &&
+          p.Metode_Bayar === trx.Metode_Bayar &&
+          Boolean(p.Catatan?.endsWith(`/${totalBln} bln)`))
+      )
+      .sort((a, b) => a.Bulan_Tagihan.localeCompare(b.Bulan_Tagihan));
+    return group.length > 1 ? group : [trx];
+  };
+
   const handleDirectThermalPrint = async (trx: Pembayaran) => {
     setFeedback(null);
+    const group = resolveReceiptGroup(trx);
     const cust = customers.find((c) => c.ID_Pelanggan === trx.ID_Pelanggan);
     const isBtMode = settings.THERMAL_PRINT_MODE !== 'browser';
     if (isBtMode && isWebBluetoothSupported() && (printerInfo?.connected || settings.THERMAL_BT_DEVICE_ID)) {
       setDirectPrintingId(trx.ID_Transaksi);
       try {
-        const bytes = buildEscPosReceiptBytes([trx], cust, settings, paperWidth);
+        const bytes = buildEscPosReceiptBytes(group, cust, settings, paperWidth);
         const info = await printEscPosToBluetooth(bytes, settings.THERMAL_BT_DEVICE_ID);
         setFeedback({
           type: 'success',
@@ -311,7 +348,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         // Fall through to modal preview so user can retry Bluetooth or use browser print
       }
     }
-    setReceiptItems([trx]);
+    setReceiptItems(group);
   };
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
@@ -422,7 +459,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       }
     } catch (err) {
       unmarkPaymentCustomerPending(selectedCustomer.ID_Pelanggan, tanggalBayar);
-      setFeedback({ type: 'error', text: (err as Error).message });
+      setFeedback({ type: 'error', text: formatUserFriendlyError(err) });
     } finally {
       setSubmitting(false);
     }
@@ -432,7 +469,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     try {
       await deletePembayaranDoc(ownerUid, trxId);
     } catch (err) {
-      setFeedback({ type: 'error', text: (err as Error).message });
+      setFeedback({ type: 'error', text: formatUserFriendlyError(err) });
     }
   };
 
@@ -482,6 +519,15 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
             aria-label="Filter bulan transaksi"
             className="px-3 py-2 rounded-lg border app-surface text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
+          {bulan !== currentRealMonth && (
+            <button
+              type="button"
+              onClick={() => onBulanChange(currentRealMonth)}
+              className="px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+            >
+              Ke Bulan Ini ({formatBulanLabel(currentRealMonth)})
+            </button>
+          )}
         </div>
       </div>
 
@@ -605,7 +651,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
                 placeholder="Ketik nama, ID (PLG-001), atau alamat..."
-                className="w-full pl-9 pr-3 py-2 rounded-lg border app-surface-muted text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full pl-9 pr-3 py-2 rounded-lg border app-surface-muted text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
 
@@ -661,6 +707,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
           </div>
 
           <form onSubmit={handleSubmitPayment} className="space-y-3.5">
+            {!selectedCustomer && (
+              <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+                Klik nama pelanggan pada daftar di atas agar nominal dan periode tagihan terisi otomatis.
+              </div>
+            )}
+
             {selectedCustomer && (
               <div className="p-3 rounded-lg border app-surface-muted text-xs space-y-1">
                 <div className="flex justify-between gap-2">
@@ -722,15 +774,26 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Mulai Bulan Tagihan
-                </label>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Mulai Bulan Tagihan
+                  </label>
+                  {payMonth !== currentRealMonth && (
+                    <button
+                      type="button"
+                      onClick={() => setPayMonth(currentRealMonth)}
+                      className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      Ke Bulan Ini
+                    </button>
+                  )}
+                </div>
                 <input
                   type="month"
                   value={payMonth}
                   onChange={(e) => setPayMonth(e.target.value)}
                   required
-                  className="w-full px-3 py-2 rounded-lg border app-surface-muted text-xs font-mono"
+                  className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs font-mono"
                 />
               </div>
               <div>
@@ -742,7 +805,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   value={tanggalBayar}
                   onChange={(e) => setTanggalBayar(e.target.value)}
                   required
-                  className="w-full px-3 py-2 rounded-lg border app-surface-muted text-xs font-mono"
+                  className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs font-mono"
                 />
               </div>
             </div>
@@ -809,11 +872,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
               </div>
               <input
                 type="number"
-                value={nominal}
-                onChange={(e) => setNominal(Number(e.target.value))}
+                value={nominal > 0 ? String(nominal) : ''}
+                onChange={(e) => setNominal(Math.max(0, Number(e.target.value) || 0))}
+                placeholder="0"
                 min={0}
                 required
-                className="w-full px-3 py-2 rounded-lg border app-surface-muted text-sm font-mono font-bold"
+                className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-sm font-mono font-bold"
               />
             </div>
 
@@ -897,7 +961,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>
-                {submitting
+                {!selectedCustomer
+                  ? 'Pilih Pelanggan Terlebih Dahulu'
+                  : submitting
                   ? 'Memproses...'
                   : monthCount > 1
                   ? `Simpan ${monthCount} Bulan (${formatRupiah(totalNominal)})`
@@ -1090,7 +1156,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setReceiptItems([trx])}
+                              onClick={() => setReceiptItems(resolveReceiptGroup(trx))}
                               title="Pratinjau Struk & Kirim WA"
                               className="p-1.5 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer"
                             >
