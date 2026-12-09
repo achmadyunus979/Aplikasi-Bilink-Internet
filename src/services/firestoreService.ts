@@ -1356,7 +1356,7 @@ function resolvePelangganLocationFields(payload: {
     mapsUrl = `https://www.google.com/maps?q=${lat},${lng}`;
   }
 
-  return { mapsUrl: mapsUrl.slice(0, 500), lat, lng };
+  return { mapsUrl: cleanUtf8Str(mapsUrl, 500), lat, lng };
 }
 
 export async function savePelangganDoc(
@@ -1380,18 +1380,24 @@ export async function savePelangganDoc(
   try {
     if (isEdit) {
       const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
-      if (payload.Nama !== undefined) updates.nama = cleanStr(payload.Nama, 120);
-      if (payload.Alamat !== undefined) updates.alamat = cleanStr(payload.Alamat, 300);
+      if (payload.Nama !== undefined) updates.nama = cleanUtf8Str(payload.Nama, 120) || 'Pelanggan';
+      if (payload.Alamat !== undefined) updates.alamat = cleanUtf8Str(payload.Alamat, 300);
       if (payload.No_WA !== undefined) updates.noWa = normalizeWaNumber(payload.No_WA).slice(0, 24);
-      if (payload.Paket_Internet !== undefined) updates.paketInternet = cleanStr(payload.Paket_Internet, 100);
+      if (payload.Paket_Internet !== undefined) {
+        updates.paketInternet = cleanUtf8Str(payload.Paket_Internet, 100) || 'Internet';
+      }
       if (payload.Harga_Langganan !== undefined) updates.hargaLangganan = Math.max(0, Number(payload.Harga_Langganan) || 0);
       if (payload.Tanggal_Jatuh_Tempo !== undefined) {
         updates.tanggalJatuhTempo = Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10)));
       }
-      if (payload.Status_Layanan !== undefined) updates.statusLayanan = payload.Status_Layanan;
+      if (payload.Status_Layanan !== undefined) {
+        updates.statusLayanan = ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
+          ? payload.Status_Layanan
+          : 'Aktif';
+      }
       if (payload.Janji_Bayar !== undefined) updates.janjiBayar = cleanJanjiDate(payload.Janji_Bayar);
       if (payload.Catatan_Janji_Bayar !== undefined) {
-        updates.catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar, 200);
+        updates.catatanJanjiBayar = cleanUtf8Str(payload.Catatan_Janji_Bayar, 200);
       }
       if (payload.Maps_Url !== undefined || payload.Lat !== undefined || payload.Lng !== undefined) {
         const loc = resolvePelangganLocationFields(payload);
@@ -1399,18 +1405,21 @@ export async function savePelangganDoc(
         updates.lat = loc.lat;
         updates.lng = loc.lng;
       }
+      if (auth.currentUser?.uid === ownerUid) {
+        updates.allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+      }
       await updateDoc(ref, updates);
     } else {
       const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
       const janjiBayar = payload.Janji_Bayar ? cleanJanjiDate(payload.Janji_Bayar) : '';
-      const catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar || '', 200);
+      const catatanJanjiBayar = cleanUtf8Str(payload.Catatan_Janji_Bayar || '', 200);
       const loc = resolvePelangganLocationFields(payload);
       await setDoc(ref, {
         idPelanggan: id,
-        nama: cleanStr(payload.Nama, 120),
-        alamat: cleanStr(payload.Alamat, 300),
+        nama: cleanUtf8Str(payload.Nama, 120) || 'Pelanggan',
+        alamat: cleanUtf8Str(payload.Alamat, 300),
         noWa: normalizeWaNumber(String(payload.No_WA || '')).slice(0, 24),
-        paketInternet: cleanStr(payload.Paket_Internet || 'Home 20 Mbps', 100),
+        paketInternet: cleanUtf8Str(payload.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
         hargaLangganan: Math.max(0, Number(payload.Harga_Langganan) || 0),
         tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10))),
         statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))

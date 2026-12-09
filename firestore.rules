@@ -324,16 +324,16 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().idPelanggan == existing().idPelanggan
           && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
           && (
-            (
-              incoming().updatedAt == request.time
-              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
-              && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'mapsUrl', 'lat', 'lng', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'mapsUrl', 'lat', 'lng', 'updatedAt'])
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'mapsUrl', 'lat', 'lng', 'allowedEmails', 'updatedAt'])
             )
             || (
               isWorkspaceOwner(ownerUid)
-              && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
-              && incoming().updatedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
             )
           );

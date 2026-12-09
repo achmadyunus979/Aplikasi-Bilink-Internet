@@ -7,6 +7,7 @@ import {
   Edit3,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
   MapPin,
   MessageCircle,
   Navigation,
@@ -30,12 +31,15 @@ import {
   unmarkCustomerPending,
   unlockAudioPlayback,
 } from '../utils/aiVoice.ts';
+import { apiFetch } from '../utils/api.ts';
 import {
   buildGoogleMapsDirectionsUrl,
   buildPublicLocationUrl,
   buildShortLocationCode,
   formatRupiah,
   formatShortDateId,
+  formatUserFriendlyError,
+  isShortGoogleMapsUrl,
   isValidCoordPair,
   normalizeWaNumber,
   parseGoogleMapsCoords,
@@ -100,6 +104,9 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [showMapPicker, setShowMapPicker] = useState(false);
+  const [resolvingMapsUrl, setResolvingMapsUrl] = useState(false);
+  const [mapsResolveNote, setMapsResolveNote] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Pelanggan | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -137,33 +144,90 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
     });
   }, [customers, statusFilter, search]);
 
+  const resolveShortMapsLink = async (
+    rawUrl: string,
+    quiet = false
+  ): Promise<{ lat: number; lng: number; resolvedUrl: string } | null> => {
+    const clean = rawUrl.trim();
+    if (!isShortGoogleMapsUrl(clean)) return null;
+    setResolvingMapsUrl(true);
+    if (!quiet) setMapsResolveNote('');
+    try {
+      const res = await apiFetch<{ resolvedUrl?: string; lat?: number | null; lng?: number | null }>(
+        '/api/maps/resolve',
+        {
+          method: 'POST',
+          body: JSON.stringify({ url: clean }),
+        }
+      );
+      if (isValidCoordPair(res.lat, res.lng)) {
+        const lat = Number(res.lat);
+        const lng = Number(res.lng);
+        setForm((prev) =>
+          prev.Maps_Url?.trim() === clean
+            ? { ...prev, Lat: lat, Lng: lng }
+            : prev
+        );
+        setMapsResolveNote('Koordinat titik otomatis terbaca dari link pendek Google Maps.');
+        return { lat, lng, resolvedUrl: res.resolvedUrl || clean };
+      }
+      if (!quiet) {
+        setMapsResolveNote(
+          'Link pendek valid, namun belum memuat koordinat titik. Anda bisa memilih titik di peta atau langsung Simpan.'
+        );
+      }
+      return null;
+    } catch {
+      if (!quiet) {
+        setMapsResolveNote(
+          'Koordinat otomatis tidak tersedia; link Google Maps tetap dapat disimpan langsung.'
+        );
+      }
+      return null;
+    } finally {
+      setResolvingMapsUrl(false);
+    }
+  };
+
   const openCreate = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
     setShowMapPicker(false);
+    setSaveError('');
+    setMapsResolveNote('');
+    setResolvingMapsUrl(false);
     setModalOpen(true);
   };
 
   const openEdit = (cust: Pelanggan) => {
     setEditingId(cust.ID_Pelanggan);
+    setSaveError('');
+    setMapsResolveNote('');
+    setResolvingMapsUrl(false);
     const parsedFromUrl =
       !isValidCoordPair(cust.Lat, cust.Lng) && cust.Maps_Url
         ? parseGoogleMapsCoords(cust.Maps_Url)
         : null;
+    const initialLat = isValidCoordPair(cust.Lat, cust.Lng)
+      ? Number(cust.Lat)
+      : parsedFromUrl?.lat ?? null;
+    const initialLng = isValidCoordPair(cust.Lat, cust.Lng)
+      ? Number(cust.Lng)
+      : parsedFromUrl?.lng ?? null;
+
     setForm({
       ...cust,
       Janji_Bayar: cust.Janji_Bayar || '',
       Catatan_Janji_Bayar: cust.Catatan_Janji_Bayar || '',
       Maps_Url: cust.Maps_Url || '',
-      Lat: isValidCoordPair(cust.Lat, cust.Lng)
-        ? Number(cust.Lat)
-        : parsedFromUrl?.lat ?? null,
-      Lng: isValidCoordPair(cust.Lat, cust.Lng)
-        ? Number(cust.Lng)
-        : parsedFromUrl?.lng ?? null,
+      Lat: initialLat,
+      Lng: initialLng,
     });
-    setShowMapPicker(Boolean(cust.Maps_Url || isValidCoordPair(cust.Lat, cust.Lng)));
+    setShowMapPicker(Boolean(cust.Maps_Url || isValidCoordPair(initialLat, initialLng)));
     setModalOpen(true);
+    if (!isValidCoordPair(initialLat, initialLng) && cust.Maps_Url && isShortGoogleMapsUrl(cust.Maps_Url)) {
+      void resolveShortMapsLink(cust.Maps_Url, true);
+    }
   };
 
   const handleOpenShareWa = async (cust: Pelanggan) => {
@@ -203,7 +267,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
               ...prev,
               syncing: false,
               syncError:
-                (err as Error).message ||
+                formatUserFriendlyError(err) ||
                 'Gagal menyinkronkan kartu lokasi online. Gunakan link Google Maps langsung.',
             }
           : prev
@@ -217,10 +281,25 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
     const pendingKey = editingId ? editingId : `new:${form.Nama}`;
     markCustomerPending(pendingKey);
     setSaving(true);
+    setSaveError('');
     setNotice(null);
     try {
+      let resolvedLat = form.Lat ?? null;
+      let resolvedLng = form.Lng ?? null;
+      const trimmedMapsUrl = (form.Maps_Url || '').trim();
+      if (trimmedMapsUrl && !isValidCoordPair(resolvedLat, resolvedLng) && isShortGoogleMapsUrl(trimmedMapsUrl)) {
+        const resolved = await resolveShortMapsLink(trimmedMapsUrl, true);
+        if (resolved) {
+          resolvedLat = resolved.lat;
+          resolvedLng = resolved.lng;
+        }
+      }
+
       const payload = {
         ...form,
+        Maps_Url: trimmedMapsUrl,
+        Lat: resolvedLat,
+        Lng: resolvedLng,
         No_WA: normalizeWaNumber(form.No_WA),
       };
       const voiceEnabled = settings.AI_VOICE_ENABLED !== 'false';
@@ -267,7 +346,9 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       setModalOpen(false);
     } catch (err) {
       unmarkCustomerPending(pendingKey);
-      setNotice({ type: 'error', text: (err as Error).message });
+      const friendly = formatUserFriendlyError(err);
+      setSaveError(friendly);
+      setNotice({ type: 'error', text: friendly });
     } finally {
       setSaving(false);
     }
@@ -298,7 +379,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       }
     } catch (err) {
       unmarkCustomerPending(cust.ID_Pelanggan);
-      setNotice({ type: 'error', text: (err as Error).message });
+      setNotice({ type: 'error', text: formatUserFriendlyError(err) });
     }
   };
 
@@ -314,7 +395,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       });
       setDeleteTarget(null);
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message });
+      setNotice({ type: 'error', text: formatUserFriendlyError(err) });
     } finally {
       setDeleting(false);
     }
@@ -356,7 +437,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
         text: `Impor selesai: ${imported.pelanggan} pelanggan, ${imported.pembayaran} pembayaran, ${imported.pengeluaran} pengeluaran, ${imported.absensi} absensi, ${imported.pengaturan} pengaturan, ${imported.users} user.`,
       });
     } catch (err) {
-      setNotice({ type: 'error', text: (err as Error).message });
+      setNotice({ type: 'error', text: formatUserFriendlyError(err) });
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
@@ -435,7 +516,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
       {notice && (
         <div
-          className={`p-3.5 rounded-lg border text-xs ${
+          className={`p-3.5 rounded-lg border text-xs break-words overflow-hidden ${
             notice.type === 'success'
               ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
               : 'border-red-500/40 bg-red-500/10 text-red-500'
@@ -599,245 +680,287 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
       {/* Add/Edit Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-xl max-h-[92dvh] flex flex-col rounded-xl border app-surface overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
-              <h3 className="text-sm font-bold">
-                {editingId ? `Edit Pelanggan ${editingId}` : 'Tambah Pelanggan Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSave} className="p-5 space-y-3.5 text-xs overflow-y-auto">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium mb-1">ID Pelanggan (opsional)</label>
-                  <input
-                    type="text"
-                    value={form.ID_Pelanggan || ''}
-                    onChange={(e) => setForm({ ...form, ID_Pelanggan: e.target.value })}
-                    disabled={Boolean(editingId)}
-                    placeholder="Otomatis (PLG-XXX)"
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono disabled:opacity-60"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Nama Lengkap</label>
-                  <input
-                    type="text"
-                    value={form.Nama}
-                    onChange={(e) => setForm({ ...form, Nama: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-medium mb-1">Alamat</label>
-                <input
-                  type="text"
-                  value={form.Alamat}
-                  onChange={(e) => setForm({ ...form, Alamat: e.target.value })}
-                  required
-                  className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                />
-              </div>
-
-              {/* Lokasi Google Maps & Koordinat */}
-              <div className="p-3 rounded-xl border app-surface-muted space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="font-semibold flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>URL / Titik Lokasi Google Maps (Opsional)</span>
-                  </label>
-                  <div className="flex items-center gap-2">
-                    {(form.Maps_Url || isValidCoordPair(form.Lat, form.Lng)) && (
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, Maps_Url: '', Lat: null, Lng: null })}
-                        className="text-[11px] text-red-500 hover:underline cursor-pointer"
-                      >
-                        Hapus Pin
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowMapPicker((prev) => !prev)}
-                      className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-                    >
-                      {showMapPicker ? 'Sembunyikan Peta' : 'Pilih Titik di Peta'}
-                    </button>
-                  </div>
-                </div>
-
-                <input
-                  type="text"
-                  value={form.Maps_Url || ''}
-                  onChange={(e) => {
-                    const nextUrl = e.target.value;
-                    const parsed = parseGoogleMapsCoords(nextUrl);
-                    setForm((prev) => ({
-                      ...prev,
-                      Maps_Url: nextUrl,
-                      ...(parsed ? { Lat: parsed.lat, Lng: parsed.lng } : {}),
-                    }));
-                  }}
-                  maxLength={500}
-                  placeholder="Tempel link Google Maps atau koordinat (-6.2088, 106.8456)"
-                  className="w-full px-3 py-2 rounded-lg border app-surface font-mono text-[11px]"
-                />
-
-                {isValidCoordPair(form.Lat, form.Lng) && (
-                  <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
-                    Koordinat pin tersimpan: {Number(form.Lat).toFixed(6)}, {Number(form.Lng).toFixed(6)}
-                  </div>
-                )}
-
-                {showMapPicker && (
-                  <div className="pt-1">
-                    <CustomerLocationMap
-                      mode="picker"
-                      customerLat={form.Lat}
-                      customerLng={form.Lng}
-                      customerName={form.Nama || 'Titik Rumah Pelanggan'}
-                      heightClass="h-52 sm:h-60"
-                      onSelectLocation={(lat, lng) => {
-                        setForm((prev) => ({
-                          ...prev,
-                          Lat: lat,
-                          Lng: lng,
-                          Maps_Url: `https://www.google.com/maps?q=${lat},${lng}`,
-                        }));
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium mb-1">No. WhatsApp (otomatis 628xxx)</label>
-                  <input
-                    type="text"
-                    value={form.No_WA}
-                    onChange={(e) => setForm({ ...form, No_WA: e.target.value })}
-                    required
-                    placeholder="081234567890"
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Paket Internet</label>
-                  <input
-                    type="text"
-                    value={form.Paket_Internet}
-                    onChange={(e) => setForm({ ...form, Paket_Internet: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-medium mb-1">Harga Langganan (Rp)</label>
-                  <input
-                    type="number"
-                    value={form.Harga_Langganan}
-                    onChange={(e) => setForm({ ...form, Harga_Langganan: Number(e.target.value) })}
-                    required
-                    min={0}
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Jatuh Tempo (1–28)</label>
-                  <input
-                    type="number"
-                    value={form.Tanggal_Jatuh_Tempo}
-                    onChange={(e) =>
-                      setForm({ ...form, Tanggal_Jatuh_Tempo: Number(e.target.value) })
-                    }
-                    required
-                    min={1}
-                    max={28}
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Status Layanan</label>
-                  <select
-                    value={form.Status_Layanan}
-                    onChange={(e) =>
-                      setForm({ ...form, Status_Layanan: e.target.value as ServiceStatus })
-                    }
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                  >
-                    <option value="Aktif">Aktif</option>
-                    <option value="Isolir">Isolir</option>
-                    <option value="Nonaktif">Nonaktif</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-medium">Janji Bayar (Opsional)</label>
-                    {form.Janji_Bayar && (
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, Janji_Bayar: '', Catatan_Janji_Bayar: '' })}
-                        className="text-[11px] text-red-500 hover:underline cursor-pointer"
-                      >
-                        Hapus jadwal
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="date"
-                    value={form.Janji_Bayar || ''}
-                    onChange={(e) => setForm({ ...form, Janji_Bayar: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Catatan Janji Bayar</label>
-                  <input
-                    type="text"
-                    value={form.Catatan_Janji_Bayar || ''}
-                    onChange={(e) => setForm({ ...form, Catatan_Janji_Bayar: e.target.value })}
-                    maxLength={200}
-                    placeholder="Misal: Konfirmasi telat sampai tgl 25"
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-hairline)]">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm">
+          <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-4">
+            <div className="w-full max-w-xl max-h-[90dvh] my-auto flex flex-col rounded-xl border app-surface overflow-hidden shadow-2xl">
+              <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
+                <h3 className="text-sm font-bold truncate">
+                  {editingId ? `Edit Pelanggan ${editingId}` : 'Tambah Pelanggan Baru'}
+                </h3>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer"
+                  className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
                 >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-                >
-                  {saving ? 'Menyimpan...' : 'Simpan Pelanggan'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <form onSubmit={handleSave} className="p-4 sm:p-5 space-y-3.5 text-xs overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">ID Pelanggan (opsional)</label>
+                    <input
+                      type="text"
+                      value={form.ID_Pelanggan || ''}
+                      onChange={(e) => setForm({ ...form, ID_Pelanggan: e.target.value })}
+                      disabled={Boolean(editingId)}
+                      placeholder="Otomatis (PLG-XXX)"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Nama Lengkap</label>
+                    <input
+                      type="text"
+                      value={form.Nama}
+                      onChange={(e) => setForm({ ...form, Nama: e.target.value })}
+                      required
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1">Alamat</label>
+                  <input
+                    type="text"
+                    value={form.Alamat}
+                    onChange={(e) => setForm({ ...form, Alamat: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs"
+                  />
+                </div>
+
+                {/* Lokasi Google Maps & Koordinat */}
+                <div className="p-3 rounded-xl border app-surface-muted space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>URL / Titik Lokasi Google Maps (Opsional)</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {(form.Maps_Url || isValidCoordPair(form.Lat, form.Lng)) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMapsResolveNote('');
+                            setForm({ ...form, Maps_Url: '', Lat: null, Lng: null });
+                          }}
+                          className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                        >
+                          Hapus Pin
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowMapPicker((prev) => !prev)}
+                        className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      >
+                        {showMapPicker ? 'Sembunyikan Peta' : 'Pilih Titik di Peta'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={form.Maps_Url || ''}
+                      onChange={(e) => {
+                        const nextUrl = e.target.value;
+                        const parsed = parseGoogleMapsCoords(nextUrl);
+                        setMapsResolveNote('');
+                        setForm((prev) => ({
+                          ...prev,
+                          Maps_Url: nextUrl,
+                          ...(parsed ? { Lat: parsed.lat, Lng: parsed.lng } : {}),
+                        }));
+                        if (!parsed && isShortGoogleMapsUrl(nextUrl)) {
+                          void resolveShortMapsLink(nextUrl);
+                        }
+                      }}
+                      maxLength={500}
+                      placeholder="Tempel link Google Maps atau koordinat (-6.2088, 106.8456)"
+                      className="w-full px-3 py-2 rounded-lg border app-surface font-mono text-base sm:text-[11px]"
+                    />
+                    {form.Maps_Url && isShortGoogleMapsUrl(form.Maps_Url) && !isValidCoordPair(form.Lat, form.Lng) && (
+                      <button
+                        type="button"
+                        disabled={resolvingMapsUrl}
+                        onClick={() => void resolveShortMapsLink(form.Maps_Url || '')}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-60"
+                      >
+                        {resolvingMapsUrl && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>{resolvingMapsUrl ? 'Mendeteksi...' : 'Deteksi Titik'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {resolvingMapsUrl && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-sky-600 dark:text-sky-400">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>Membaca koordinat dari tautan pendek Google Maps...</span>
+                    </div>
+                  )}
+
+                  {!resolvingMapsUrl && mapsResolveNote && (
+                    <div className="text-[11px] text-[var(--text-muted)] break-words">
+                      {mapsResolveNote}
+                    </div>
+                  )}
+
+                  {isValidCoordPair(form.Lat, form.Lng) && (
+                    <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                      Koordinat pin tersimpan: {Number(form.Lat).toFixed(6)}, {Number(form.Lng).toFixed(6)}
+                    </div>
+                  )}
+
+                  {showMapPicker && (
+                    <div className="pt-1">
+                      <CustomerLocationMap
+                        mode="picker"
+                        customerLat={form.Lat}
+                        customerLng={form.Lng}
+                        customerName={form.Nama || 'Titik Rumah Pelanggan'}
+                        heightClass="h-52 sm:h-60"
+                        onSelectLocation={(lat, lng) => {
+                          setMapsResolveNote('');
+                          setForm((prev) => ({
+                            ...prev,
+                            Lat: lat,
+                            Lng: lng,
+                            Maps_Url: `https://www.google.com/maps?q=${lat},${lng}`,
+                          }));
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">No. WhatsApp (otomatis 628xxx)</label>
+                    <input
+                      type="text"
+                      value={form.No_WA}
+                      onChange={(e) => setForm({ ...form, No_WA: e.target.value })}
+                      required
+                      placeholder="081234567890"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Paket Internet</label>
+                    <input
+                      type="text"
+                      value={form.Paket_Internet}
+                      onChange={(e) => setForm({ ...form, Paket_Internet: e.target.value })}
+                      required
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">Harga Langganan (Rp)</label>
+                    <input
+                      type="number"
+                      value={form.Harga_Langganan}
+                      onChange={(e) => setForm({ ...form, Harga_Langganan: Number(e.target.value) })}
+                      required
+                      min={0}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Jatuh Tempo (1–28)</label>
+                    <input
+                      type="number"
+                      value={form.Tanggal_Jatuh_Tempo}
+                      onChange={(e) =>
+                        setForm({ ...form, Tanggal_Jatuh_Tempo: Number(e.target.value) })
+                      }
+                      required
+                      min={1}
+                      max={28}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Status Layanan</label>
+                    <select
+                      value={form.Status_Layanan}
+                      onChange={(e) =>
+                        setForm({ ...form, Status_Layanan: e.target.value as ServiceStatus })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs"
+                    >
+                      <option value="Aktif">Aktif</option>
+                      <option value="Isolir">Isolir</option>
+                      <option value="Nonaktif">Nonaktif</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block font-medium">Janji Bayar (Opsional)</label>
+                      {form.Janji_Bayar && (
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, Janji_Bayar: '', Catatan_Janji_Bayar: '' })}
+                          className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                        >
+                          Hapus jadwal
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={form.Janji_Bayar || ''}
+                      onChange={(e) => setForm({ ...form, Janji_Bayar: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Catatan Janji Bayar</label>
+                    <input
+                      type="text"
+                      value={form.Catatan_Janji_Bayar || ''}
+                      onChange={(e) => setForm({ ...form, Catatan_Janji_Bayar: e.target.value })}
+                      maxLength={200}
+                      placeholder="Misal: Konfirmasi telat sampai tgl 25"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted text-base sm:text-xs"
+                    />
+                  </div>
+                </div>
+
+                {saveError && (
+                  <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-300 text-xs leading-relaxed break-words">
+                    {saveError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-hairline)]">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {saving ? 'Menyimpan...' : 'Simpan Pelanggan'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}
@@ -845,75 +968,77 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       {/* Map & Route Viewer Modal */}
       {mapViewerTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm"
           onClick={() => setMapViewerTarget(null)}
         >
-          <div
-            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-xl border app-surface overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold truncate flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-sky-500 shrink-0" />
-                  <span>Peta &amp; Rute · {mapViewerTarget.Nama}</span>
-                </h3>
-                <p className="text-[11px] text-[var(--text-muted)] truncate">
-                  {mapViewerTarget.ID_Pelanggan} · {mapViewerTarget.Alamat}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMapViewerTarget(null)}
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
-                aria-label="Tutup peta lokasi"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 overflow-y-auto text-xs">
-              <CustomerLocationMap
-                mode="route"
-                customerLat={mapViewerTarget.Lat}
-                customerLng={mapViewerTarget.Lng}
-                customerName={mapViewerTarget.Nama}
-                customerAddress={mapViewerTarget.Alamat}
-                mapsUrl={mapViewerTarget.Maps_Url}
-                heightClass="h-64 sm:h-80"
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-hairline)]">
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  WA Pelanggan: <span className="font-mono">+{mapViewerTarget.No_WA}</span>
+          <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-4">
+            <div
+              className="w-full max-w-2xl max-h-[90dvh] my-auto flex flex-col rounded-xl border app-surface overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>Peta &amp; Rute · {mapViewerTarget.Nama}</span>
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {mapViewerTarget.ID_Pelanggan} · {mapViewerTarget.Alamat}
+                  </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = mapViewerTarget;
-                      setMapViewerTarget(null);
-                      void handleOpenShareWa(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-500/20 cursor-pointer"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>Bagikan ke WA Teknisi</span>
-                  </button>
-                  {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setMapViewerTarget(null)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
+                  aria-label="Tutup peta lokasi"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto text-xs">
+                <CustomerLocationMap
+                  mode="route"
+                  customerLat={mapViewerTarget.Lat}
+                  customerLng={mapViewerTarget.Lng}
+                  customerName={mapViewerTarget.Nama}
+                  customerAddress={mapViewerTarget.Alamat}
+                  mapsUrl={mapViewerTarget.Maps_Url}
+                  heightClass="h-64 sm:h-80"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-hairline)]">
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    WA Pelanggan: <span className="font-mono">+{mapViewerTarget.No_WA}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         const target = mapViewerTarget;
                         setMapViewerTarget(null);
-                        openEdit(target);
+                        void handleOpenShareWa(target);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-500/20 cursor-pointer"
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>Ubah Titik Peta</span>
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Bagikan ke WA Teknisi</span>
                     </button>
-                  )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = mapViewerTarget;
+                          setMapViewerTarget(null);
+                          openEdit(target);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Ubah Titik Peta</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -924,14 +1049,15 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       {/* Share Location & Route via WhatsApp Modal */}
       {shareTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm"
           onClick={() => setShareTarget(null)}
         >
-          <div
-            className="w-full max-w-lg rounded-xl border app-surface overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
+          <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-4">
+            <div
+              className="w-full max-w-lg max-h-[90dvh] my-auto flex flex-col rounded-xl border app-surface overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Share2 className="w-4 h-4 text-emerald-500 shrink-0" />
                 <h3 className="text-sm font-bold truncate">
@@ -973,13 +1099,13 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                 : `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
 
               return (
-                <div className="p-5 space-y-4 text-xs">
+                <div className="p-4 sm:p-5 space-y-4 text-xs overflow-y-auto">
                   {shareTarget.syncing ? (
                     <div className="p-2.5 rounded-lg border app-surface-muted text-[var(--text-muted)]">
                       Menyiapkan link kartu peta &amp; rute online...
                     </div>
                   ) : shareTarget.syncError ? (
-                    <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300">
+                    <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 break-words">
                       {shareTarget.syncError}
                     </div>
                   ) : (
@@ -1029,13 +1155,13 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                       value={techWaInput}
                       onChange={(e) => setTechWaInput(e.target.value)}
                       placeholder="Contoh: 081234567890"
-                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
                     />
                   </div>
 
                   <div>
                     <div className="font-medium mb-1 text-[var(--text-muted)]">Pratinjau Pesan WhatsApp</div>
-                    <pre className="p-3 rounded-lg border app-surface-muted text-[11px] whitespace-pre-wrap font-sans leading-relaxed max-h-44 overflow-y-auto">
+                    <pre className="p-3 rounded-lg border app-surface-muted text-[11px] whitespace-pre-wrap break-words font-sans leading-relaxed max-h-44 overflow-y-auto">
                       {waText}
                     </pre>
                   </div>
@@ -1082,61 +1208,64 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                 </div>
               );
             })()}
+            </div>
           </div>
         </div>
       )}
 
       {/* Delete Customer Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-xl border app-surface overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
-              <div className="flex items-center gap-2 text-red-500">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <h3 className="text-sm font-bold">Konfirmasi Hapus Pelanggan</h3>
-              </div>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer disabled:opacity-50"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 text-xs">
-              <p className="text-[var(--text-secondary)] leading-relaxed">
-                Apakah Anda yakin ingin menghapus data pelanggan berikut? Data yang sudah dihapus tidak dapat dikembalikan.
-              </p>
-
-              <div className="p-3.5 rounded-lg border border-red-500/30 bg-red-500/5 space-y-1">
-                <div className="font-bold text-sm">{deleteTarget.Nama}</div>
-                <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                  ID: {deleteTarget.ID_Pelanggan} · {deleteTarget.Paket_Internet}
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm">
+          <div className="min-h-full w-full flex items-center justify-center p-3 sm:p-4">
+            <div className="w-full max-w-md my-auto rounded-xl border app-surface overflow-hidden shadow-2xl">
+              <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)]">
+                <div className="flex items-center gap-2 text-red-500">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <h3 className="text-sm font-bold">Konfirmasi Hapus Pelanggan</h3>
                 </div>
-                {deleteTarget.Alamat && (
-                  <div className="text-[11px] text-[var(--text-muted)]">{deleteTarget.Alamat}</div>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
                 <button
                   type="button"
                   disabled={deleting}
                   onClick={() => setDeleteTarget(null)}
-                  className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer disabled:opacity-50"
+                  className="p-1 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer disabled:opacity-50"
                 >
-                  Batal
+                  <X className="w-4 h-4" />
                 </button>
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => void handleConfirmDelete()}
-                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {deleting ? 'Menghapus...' : 'Ya, Hapus Pelanggan'}
-                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-4 text-xs">
+                <p className="text-[var(--text-secondary)] leading-relaxed">
+                  Apakah Anda yakin ingin menghapus data pelanggan berikut? Data yang sudah dihapus tidak dapat dikembalikan.
+                </p>
+
+                <div className="p-3.5 rounded-lg border border-red-500/30 bg-red-500/5 space-y-1">
+                  <div className="font-bold text-sm">{deleteTarget.Nama}</div>
+                  <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                    ID: {deleteTarget.ID_Pelanggan} · {deleteTarget.Paket_Internet}
+                  </div>
+                  {deleteTarget.Alamat && (
+                    <div className="text-[11px] text-[var(--text-muted)]">{deleteTarget.Alamat}</div>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => setDeleteTarget(null)}
+                    className="px-4 py-2 rounded-lg border app-surface-muted font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => void handleConfirmDelete()}
+                    className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {deleting ? 'Menghapus...' : 'Ya, Hapus Pelanggan'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

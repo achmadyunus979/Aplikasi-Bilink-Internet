@@ -335,16 +335,22 @@ export function parseGoogleMapsCoords(input: string | undefined | null): { lat: 
     if (res) return res;
   }
 
-  // 3. Path "@LAT,LNG"
+  // 3. Path "@LAT,LNG" or "/maps/search/LAT,+LNG"
   const atMatch = raw.match(/@(-?\d{1,2}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)/);
   if (atMatch) {
     const res = tryPair(atMatch[1], atMatch[2]);
     if (res) return res;
   }
 
+  const searchPathMatch = raw.match(/\/maps\/search\/(-?\d{1,2}(?:\.\d+)?),\+?(-?\d{1,3}(?:\.\d+)?)/i);
+  if (searchPathMatch) {
+    const res = tryPair(searchPathMatch[1], searchPathMatch[2]);
+    if (res) return res;
+  }
+
   // 4. Query params (?q=LAT,LNG, &query=LAT,LNG, &destination=LAT,LNG, &ll=LAT,LNG, &center=LAT,LNG)
   const queryMatch = raw.match(
-    /(?:[?&](?:q|query|destination|ll|center|sll)=)(-?\d{1,2}(?:\.\d+)?)(?:,|%2C)\s*(-?\d{1,3}(?:\.\d+)?)/i
+    /(?:[?&](?:q|query|destination|ll|center|sll)=)(-?\d{1,2}(?:\.\d+)?)(?:,|%2C)\s*\+?(-?\d{1,3}(?:\.\d+)?)/i
   );
   if (queryMatch) {
     const res = tryPair(queryMatch[1], queryMatch[2]);
@@ -352,6 +358,43 @@ export function parseGoogleMapsCoords(input: string | undefined | null): { lat: 
   }
 
   return null;
+}
+
+export function isShortGoogleMapsUrl(raw: string | undefined | null): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === 'maps.app.goo.gl' || (host === 'goo.gl' && parsed.pathname.startsWith('/maps'));
+  } catch {
+    return false;
+  }
+}
+
+export function formatUserFriendlyError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Terjadi kesalahan.');
+  let parsedError = raw;
+  let parsedPath = '';
+
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const obj = JSON.parse(raw) as { error?: string; path?: string };
+      if (obj.error) parsedError = String(obj.error);
+      if (obj.path) parsedPath = String(obj.path);
+    } catch {
+      // keep raw
+    }
+  }
+
+  if (/missing or insufficient permissions|permission-denied|permission_denied/i.test(parsedError)) {
+    if (parsedPath.includes('/pelanggan')) {
+      return 'Gagal menyimpan pelanggan (izin Firestore ditolak). Jika aplikasi berjalan di Vercel dengan proyek Firebase sendiri, pastikan aturan firestore.rules terbaru (kolom mapsUrl, lat, lng & publicLocations) sudah di-Publish di Firebase Console → Firestore Database → Rules.';
+    }
+    return 'Izin akses Firestore ditolak. Pastikan Anda sudah login dengan akun berizin dan aturan firestore.rules terbaru sudah dipublikasikan di Firebase Console.';
+  }
+
+  return parsedError;
 }
 
 export function normalizeMapsUrlInput(raw: string | undefined | null): string {

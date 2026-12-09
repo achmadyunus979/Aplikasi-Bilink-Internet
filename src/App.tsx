@@ -1176,7 +1176,27 @@ export default function App() {
 
   // Public Customer Location & Route (/l/<code> or ?loc=<code>) view accessible without authentication
   if (publicLocation.active && publicLocation.locationId) {
-    return <PublicLocationView locationId={publicLocation.locationId} />;
+    return (
+      <>
+        {gmpQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm pt-safe-top">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+        <PublicLocationView locationId={publicLocation.locationId} />
+      </>
+    );
   }
 
   // Public Online Invoice (/n/<code> or /exec) view accessible without authentication

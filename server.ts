@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, hashPassword, initSchemaAndSeed, normalizeWa, verifyPassword } from './src/server/db.ts';
+import { resolveGoogleMapsShortUrl, validateGoogleMapsUrl } from './api/_lib/mapsResolve.ts';
 
 initSchemaAndSeed();
 
@@ -1599,6 +1600,26 @@ Akhiri dengan satu saran tindakan singkat dan jangan gunakan simbol markdown ata
   } catch (err) {
     const classified = classifyGeminiError(err, 'Gagal menjalankan briefing AI.');
     res.status(classified.status).json({ error: classified.message });
+  }
+});
+
+// ---------- GOOGLE MAPS SHORT LINK RESOLVER ----------
+app.post('/api/maps/resolve', requireAiAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const body = (req.body || {}) as { url?: string };
+  const rawUrl = String(body.url || '').trim();
+  if (!validateGoogleMapsUrl(rawUrl)) {
+    res.status(400).json({
+      error: 'URL harus berupa tautan resmi Google Maps (maps.app.goo.gl atau google.com/maps).',
+    });
+    return;
+  }
+  try {
+    const result = await resolveGoogleMapsShortUrl(rawUrl);
+    res.json(result);
+  } catch {
+    res.status(502).json({
+      error: 'Gagal membaca koordinat dari link Google Maps pendek. Anda tetap bisa menempel link atau memilih titik di peta.',
+    });
   }
 });
 
