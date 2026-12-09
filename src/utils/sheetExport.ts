@@ -130,14 +130,15 @@ export function exportLaporanRekapExcel(
   perPetugas: Array<{ petugas: string; jumlah_trx: number; total: number }>,
   perMetode: Array<{ metode: string; jumlah_trx: number; total: number }>,
   transaksi: Pembayaran[],
-  pengeluaran: Pengeluaran[]
+  pengeluaran: Pengeluaran[],
+  filePrefix = 'Laporan_NetBill'
 ): void {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(perPetugas), 'Rekap_Petugas');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(perMetode), 'Rekap_Metode');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(transaksi), 'Detail_Pembayaran');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pengeluaran), 'Detail_Pengeluaran');
-  XLSX.writeFile(wb, `Laporan_NetBill_${bulan}.xlsx`);
+  XLSX.writeFile(wb, `${filePrefix}_${bulan}.xlsx`);
 }
 
 export function exportAbsensiExcel(periodLabel: string, records: AbsensiRecord[]): void {

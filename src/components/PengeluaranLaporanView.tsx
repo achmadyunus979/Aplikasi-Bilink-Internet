@@ -144,11 +144,30 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     if (periodMode === 'tanggal') {
       return allTransactions.filter((t) => t.Tanggal_Bayar === filterDate);
     }
+    if (mode === 'keuangan') {
+      // Keuangan = arus kas aktual berdasarkan Tanggal_Bayar (waktu uang diterima)
+      if (periodMode === 'tahun') {
+        return allTransactions.filter((t) => t.Tanggal_Bayar.slice(0, 4) === filterYear);
+      }
+      return allTransactions.filter((t) => t.Tanggal_Bayar.slice(0, 7) === bulan);
+    }
+    // Laporan = rekap tagihan sesuai Bulan_Tagihan (tunggakan bulan lalu yang dibayar belakangan tetap masuk ke bulannya)
     if (periodMode === 'tahun') {
       return allTransactions.filter((t) => t.Bulan_Tagihan.slice(0, 4) === filterYear);
     }
     return allTransactions.filter((t) => t.Bulan_Tagihan === bulan);
-  }, [allTransactions, periodMode, filterDate, filterYear, bulan]);
+  }, [allTransactions, mode, periodMode, filterDate, filterYear, bulan]);
+
+  const crossMonthCount = useMemo(
+    () =>
+      transaksi.filter(
+        (t) =>
+          /^\d{4}-\d{2}/.test(t.Tanggal_Bayar) &&
+          /^\d{4}-\d{2}$/.test(t.Bulan_Tagihan) &&
+          t.Tanggal_Bayar.slice(0, 7) !== t.Bulan_Tagihan
+      ).length,
+    [transaksi]
+  );
 
   const piutangBulan = periodMode === 'tanggal' && /^\d{4}-\d{2}/.test(filterDate)
     ? filterDate.slice(0, 7)
@@ -376,12 +395,14 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
 
     if (ledgerFilter === 'ALL' || ledgerFilter === 'MASUK') {
       for (const t of transaksi) {
+        const isCrossMonth =
+          /^\d{4}-\d{2}/.test(t.Tanggal_Bayar) && t.Tanggal_Bayar.slice(0, 7) !== t.Bulan_Tagihan;
         items.push({
           id: t.ID_Transaksi,
           tanggal: t.Tanggal_Bayar,
           jenis: 'MASUK',
-          judul: `Tagihan ${t.Nama_Pelanggan}`,
-          subjudul: `${t.Metode_Bayar}${t.Bank_Tujuan ? ` (${t.Bank_Tujuan})` : ''} · Petugas: ${t.Petugas_Penerima}`,
+          judul: `Tagihan ${t.Nama_Pelanggan} · ${formatBulanLabel(t.Bulan_Tagihan)}`,
+          subjudul: `${t.Metode_Bayar}${t.Bank_Tujuan ? ` (${t.Bank_Tujuan})` : ''} · Petugas: ${t.Petugas_Penerima}${isCrossMonth ? ' · Lintas bulan' : ''}`,
           nominal: Number(t.Nominal_Bayar) || 0,
           canDelete: false,
         });
@@ -471,12 +492,14 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold tracking-tight">
-            {mode === 'keuangan' ? 'Keuangan & Arus Kas' : 'Laporan & Rekap Setoran'}
+            {mode === 'keuangan' ? 'Keuangan & Arus Kas' : 'Laporan & Rekap Bulan Tagihan'}
           </h2>
           <p className="text-xs text-[var(--text-muted)]">
             {mode === 'keuangan'
-              ? `Buku kas masuk, pengeluaran operasional & detail pembayaran periode ${periodLabel}`
-              : `Rekap setoran petugas dan rincian metode pembayaran periode ${periodLabel}`}
+              ? `Arus kas aktual sesuai tanggal bayar (bayar multi-bulan atau pelunasan masuk ke bulan saat dibayar) · ${periodLabel}`
+              : periodMode === 'tanggal'
+              ? `Rekap setoran petugas & metode bayar berdasarkan tanggal bayar ${periodLabel}`
+              : `Rekap pendapatan sesuai bulan tagihan (tunggakan bulan lalu yang dibayar di bulan lain tetap masuk ke bulannya) · ${periodLabel}`}
           </p>
         </div>
 
@@ -556,7 +579,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                   total: ch.total,
                 })),
                 transaksi,
-                expenses
+                expenses,
+                mode === 'keuangan' ? 'Keuangan_Kas' : 'Laporan_Tagihan'
               )
             }
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -578,12 +602,15 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
           {/* 4 Financial Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="p-5 rounded-xl border app-surface">
-              <div className="text-xs font-medium text-[var(--text-muted)]">Kas Masuk (Lunas)</div>
+              <div className="text-xs font-medium text-[var(--text-muted)]">
+                Kas Masuk (Tanggal Bayar)
+              </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                 {formatRupiah(laporan.totalPemasukan)}
               </div>
               <div className="mt-2 text-xs text-[var(--text-secondary)]">
-                {transaksi.length} pembayaran pelanggan
+                {transaksi.length} transaksi dibayar di periode ini
+                {crossMonthCount > 0 ? ` (${crossMonthCount} tagihan bulan lain)` : ''}
               </div>
             </div>
 
@@ -1016,9 +1043,17 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="p-5 rounded-xl border app-surface">
-              <div className="text-xs text-[var(--text-muted)]">Total Pemasukan</div>
+              <div className="text-xs text-[var(--text-muted)]">
+                {periodMode === 'tanggal' ? 'Total Pemasukan Harian' : 'Total Pemasukan Tagihan'}
+              </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-500">
                 {formatRupiah(laporan.totalPemasukan)}
+              </div>
+              <div className="mt-2 text-xs text-[var(--text-secondary)]">
+                {transaksi.length} tagihan lunas
+                {periodMode !== 'tanggal' && crossMonthCount > 0
+                  ? ` (${crossMonthCount} dibayar di bulan lain)`
+                  : ''}
               </div>
             </div>
             <div className="p-5 rounded-xl border app-surface">
@@ -1026,11 +1061,17 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-amber-500">
                 {formatRupiah(laporan.totalPengeluaran)}
               </div>
+              <div className="mt-2 text-xs text-[var(--text-secondary)]">
+                {expenses.length} catatan pengeluaran
+              </div>
             </div>
             <div className="p-5 rounded-xl border app-surface">
               <div className="text-xs text-[var(--text-muted)]">Laba Bersih Periode</div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums">
                 {formatRupiah(laporan.labaBersih)}
+              </div>
+              <div className="mt-2 text-xs text-[var(--text-secondary)]">
+                {laporan.labaBersih >= 0 ? 'Surplus' : 'Defisit'} · Margin {marginPercent}%
               </div>
             </div>
           </div>
@@ -1126,25 +1167,31 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                   </div>
                                 ) : (
                                   <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-                                    {row.transactions.map((t) => (
-                                      <div
-                                        key={t.ID_Transaksi}
-                                        className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
-                                      >
-                                        <div className="min-w-0">
-                                          <div className="font-semibold truncate">
-                                            {t.Nama_Pelanggan}
+                                    {row.transactions.map((t) => {
+                                      const isCrossMonth =
+                                        /^\d{4}-\d{2}/.test(t.Tanggal_Bayar) &&
+                                        t.Tanggal_Bayar.slice(0, 7) !== t.Bulan_Tagihan;
+                                      return (
+                                        <div
+                                          key={t.ID_Transaksi}
+                                          className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="font-semibold truncate">
+                                              {t.Nama_Pelanggan}
+                                            </div>
+                                            <div className="text-[10px] text-[var(--text-muted)] truncate">
+                                              Dibayar {formatShortDateId(t.Tanggal_Bayar)} · Tagihan{' '}
+                                              {formatBulanLabel(t.Bulan_Tagihan)} · {t.Petugas_Penerima}
+                                              {isCrossMonth ? ' · Lintas bulan' : ''}
+                                            </div>
                                           </div>
-                                          <div className="text-[10px] text-[var(--text-muted)] truncate">
-                                            {formatShortDateId(t.Tanggal_Bayar)} ·{' '}
-                                            {formatBulanLabel(t.Bulan_Tagihan)} · {t.Petugas_Penerima}
-                                          </div>
+                                          <span className="font-mono font-bold text-emerald-500 shrink-0">
+                                            {formatRupiah(t.Nominal_Bayar)}
+                                          </span>
                                         </div>
-                                        <span className="font-mono font-bold text-emerald-500 shrink-0">
-                                          {formatRupiah(t.Nominal_Bayar)}
-                                        </span>
-                                      </div>
-                                    ))}
+                                      );
+                                    })}
                                   </div>
                                 )}
                               </div>

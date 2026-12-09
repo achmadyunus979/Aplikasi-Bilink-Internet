@@ -1719,6 +1719,7 @@ export default function App() {
 
           {activeNav === 'keuangan' && user.Role === 'Admin' && (
             <PengeluaranLaporanView
+              key="keuangan"
               ownerUid={ownerUid}
               mode="keuangan"
               bulan={bulan}
@@ -1732,6 +1733,7 @@ export default function App() {
 
           {activeNav === 'laporan' && user.Role === 'Admin' && (
             <PengeluaranLaporanView
+              key="laporan"
               ownerUid={ownerUid}
               mode="laporan"
               bulan={bulan}
