@@ -17,13 +17,17 @@ import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   addMonthsToYm,
   buildShortInvoiceCode,
+  buildShortLocationCode,
   clampDateRangeToMonths,
   getMonthEndDate,
   getMonthRange,
   getMonthStartDate,
   getTodayDate,
+  isValidCoordPair,
+  normalizeMapsUrlInput,
   normalizeWaNumber,
   parseBankList,
+  parseGoogleMapsCoords,
 } from '../utils/format.ts';
 import type {
   AbsensiRecord,
@@ -35,6 +39,7 @@ import type {
   Pembayaran,
   Pengeluaran,
   PublicInvoiceData,
+  PublicLocationData,
   ServiceStatus,
   SettingsMap,
   UserAccount,
@@ -1000,6 +1005,9 @@ export function subscribePelanggan(
           Status_Layanan: d.statusLayanan as ServiceStatus,
           Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
           Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
+          Maps_Url: typeof d.mapsUrl === 'string' ? d.mapsUrl : '',
+          Lat: typeof d.lat === 'number' && Number.isFinite(d.lat) ? d.lat : null,
+          Lng: typeof d.lng === 'number' && Number.isFinite(d.lng) ? d.lng : null,
         };
       });
       list.sort((a, b) => a.ID_Pelanggan.localeCompare(b.ID_Pelanggan));
@@ -1326,6 +1334,31 @@ function cleanJanjiDate(val: unknown): string {
   return s;
 }
 
+function resolvePelangganLocationFields(payload: {
+  Maps_Url?: unknown;
+  Lat?: unknown;
+  Lng?: unknown;
+}): { mapsUrl: string; lat: number | null; lng: number | null } {
+  const rawLat = typeof payload.Lat === 'number' ? payload.Lat : Number(payload.Lat);
+  const rawLng = typeof payload.Lng === 'number' ? payload.Lng : Number(payload.Lng);
+  let lat: number | null = isValidCoordPair(rawLat, rawLng) ? Number(rawLat.toFixed(6)) : null;
+  let lng: number | null = isValidCoordPair(rawLat, rawLng) ? Number(rawLng.toFixed(6)) : null;
+
+  let mapsUrl = normalizeMapsUrlInput(payload.Maps_Url ? String(payload.Maps_Url) : '');
+  if ((lat === null || lng === null) && mapsUrl) {
+    const parsed = parseGoogleMapsCoords(mapsUrl);
+    if (parsed) {
+      lat = parsed.lat;
+      lng = parsed.lng;
+    }
+  }
+  if (!mapsUrl && lat !== null && lng !== null) {
+    mapsUrl = `https://www.google.com/maps?q=${lat},${lng}`;
+  }
+
+  return { mapsUrl: mapsUrl.slice(0, 500), lat, lng };
+}
+
 export async function savePelangganDoc(
   ownerUid: string,
   existingList: Pelanggan[],
@@ -1360,11 +1393,18 @@ export async function savePelangganDoc(
       if (payload.Catatan_Janji_Bayar !== undefined) {
         updates.catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar, 200);
       }
+      if (payload.Maps_Url !== undefined || payload.Lat !== undefined || payload.Lng !== undefined) {
+        const loc = resolvePelangganLocationFields(payload);
+        updates.mapsUrl = loc.mapsUrl;
+        updates.lat = loc.lat;
+        updates.lng = loc.lng;
+      }
       await updateDoc(ref, updates);
     } else {
       const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
       const janjiBayar = payload.Janji_Bayar ? cleanJanjiDate(payload.Janji_Bayar) : '';
       const catatanJanjiBayar = cleanStr(payload.Catatan_Janji_Bayar || '', 200);
+      const loc = resolvePelangganLocationFields(payload);
       await setDoc(ref, {
         idPelanggan: id,
         nama: cleanStr(payload.Nama, 120),
@@ -1378,6 +1418,9 @@ export async function savePelangganDoc(
           : 'Aktif',
         janjiBayar,
         catatanJanjiBayar,
+        mapsUrl: loc.mapsUrl,
+        lat: loc.lat,
+        lng: loc.lng,
         ownerUid,
         allowedEmails,
         createdAt: serverTimestamp(),
@@ -2204,6 +2247,79 @@ export async function getPublicInvoiceFromFirestore(
   return getPublicInvoiceByIdFromFirestore(legacyId);
 }
 
+export async function syncPublicLocationSnapshot(
+  ownerUid: string,
+  pelanggan: Pelanggan,
+  settings: Partial<SettingsMap>
+): Promise<string> {
+  const locationId = buildShortLocationCode(ownerUid, pelanggan.ID_Pelanggan);
+  const path = `publicLocations/${locationId}`;
+  const loc = resolvePelangganLocationFields({
+    Maps_Url: pelanggan.Maps_Url,
+    Lat: pelanggan.Lat,
+    Lng: pelanggan.Lng,
+  });
+
+  try {
+    await setDoc(doc(db, 'publicLocations', locationId), {
+      locationId,
+      ownerUid,
+      idPelanggan: cleanId(pelanggan.ID_Pelanggan, 64),
+      namaPelanggan: cleanUtf8Str(pelanggan.Nama, 120) || 'Pelanggan',
+      alamat: cleanUtf8Str(pelanggan.Alamat || '', 300),
+      noWa: normalizeWaNumber(String(pelanggan.No_WA || '')).slice(0, 24),
+      paketInternet: cleanUtf8Str(pelanggan.Paket_Internet || 'Internet', 100) || 'Internet',
+      statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(pelanggan.Status_Layanan))
+        ? pelanggan.Status_Layanan
+        : 'Aktif',
+      mapsUrl: loc.mapsUrl,
+      lat: loc.lat,
+      lng: loc.lng,
+      ispNama: cleanUtf8Str(settings.NAMA_ISP || 'NetBill Pro', 120) || 'NetBill Pro',
+      ispKontak: normalizeWaNumber(String(settings.KONTAK_ISP || '')).slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+    return locationId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getPublicLocationByIdFromFirestore(
+  rawLocationId: string
+): Promise<PublicLocationData | null> {
+  const locationId = cleanId(rawLocationId, 128);
+  if (!locationId) return null;
+  const path = `publicLocations/${locationId}`;
+  try {
+    const snap = await getDoc(doc(db, 'publicLocations', locationId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    const rawLat = typeof d.lat === 'number' && Number.isFinite(d.lat) ? d.lat : null;
+    const rawLng = typeof d.lng === 'number' && Number.isFinite(d.lng) ? d.lng : null;
+    const hasCoords = isValidCoordPair(rawLat, rawLng);
+    return {
+      locationId: String(d.locationId || snap.id),
+      ownerUid: String(d.ownerUid || ''),
+      idPelanggan: String(d.idPelanggan || ''),
+      namaPelanggan: String(d.namaPelanggan || ''),
+      alamat: String(d.alamat || ''),
+      noWa: String(d.noWa || ''),
+      paketInternet: String(d.paketInternet || ''),
+      statusLayanan: (['Aktif', 'Isolir', 'Nonaktif'].includes(String(d.statusLayanan))
+        ? d.statusLayanan
+        : 'Aktif') as ServiceStatus,
+      mapsUrl: String(d.mapsUrl || ''),
+      lat: hasCoords ? rawLat : null,
+      lng: hasCoords ? rawLng : null,
+      ispNama: String(d.ispNama || 'NetBill Pro'),
+      ispKontak: String(d.ispKontak || ''),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 type QueuedBatchOp =
   | {
       type: 'set';
@@ -2281,6 +2397,9 @@ export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<Fu
           Status_Layanan: String(d.statusLayanan || 'Aktif'),
           Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
           Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
+          Maps_Url: typeof d.mapsUrl === 'string' ? d.mapsUrl : '',
+          Lat: typeof d.lat === 'number' && Number.isFinite(d.lat) ? d.lat : null,
+          Lng: typeof d.lng === 'number' && Number.isFinite(d.lng) ? d.lng : null,
         };
       })
       .sort((a, b) => a.ID_Pelanggan.localeCompare(b.ID_Pelanggan));
@@ -2448,6 +2567,11 @@ export async function importAllSheetsToFirestore(
         const rawJanji = cleanStr(row.Janji_Bayar || '', 10);
         const janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
         const catatanJanjiBayar = janjiBayar ? cleanUtf8Str(row.Catatan_Janji_Bayar || '', 200) : '';
+        const loc = resolvePelangganLocationFields({
+          Maps_Url: (row as Record<string, unknown>).Maps_Url,
+          Lat: (row as Record<string, unknown>).Lat,
+          Lng: (row as Record<string, unknown>).Lng,
+        });
         const fields = {
           nama,
           alamat: cleanUtf8Str(row.Alamat || '', 300),
@@ -2460,6 +2584,9 @@ export async function importAllSheetsToFirestore(
             : 'Aktif',
           janjiBayar,
           catatanJanjiBayar,
+          mapsUrl: loc.mapsUrl,
+          lat: loc.lat,
+          lng: loc.lng,
           updatedAt: serverTimestamp(),
         };
         if (existingCustIds.has(id)) {
@@ -2767,11 +2894,13 @@ export async function resetWorkspaceToFreshDoc(
 
     const currentYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
     const invoiceIds = new Set<string>();
+    const locationIds = new Set<string>();
     for (const d of custSnap.docs) {
       const custId = String(d.data().idPelanggan || d.id);
       if (custId) {
         invoiceIds.add(cleanId(`${ownerUid}_${custId}_${currentYm}`, 128));
         invoiceIds.add(buildShortInvoiceCode(ownerUid, custId, currentYm));
+        locationIds.add(buildShortLocationCode(ownerUid, custId));
       }
     }
     for (const d of paySnap.docs) {
@@ -2789,6 +2918,18 @@ export async function resetWorkspaceToFreshDoc(
       const chunk = invoiceIdList.slice(i, i + 25);
       const snaps = await Promise.all(
         chunk.map((invId) => getDoc(doc(db, 'publicInvoices', invId)).catch(() => null))
+      );
+      for (const s of snaps) {
+        if (s && s.exists() && String(s.data().ownerUid || '') === ownerUid) {
+          publicRefsToDelete.push(s.ref);
+        }
+      }
+    }
+    const locationIdList = Array.from(locationIds);
+    for (let i = 0; i < locationIdList.length; i += 25) {
+      const chunk = locationIdList.slice(i, i + 25);
+      const snaps = await Promise.all(
+        chunk.map((locId) => getDoc(doc(db, 'publicLocations', locId)).catch(() => null))
       );
       for (const s of snaps) {
         if (s && s.exists() && String(s.data().ownerUid || '') === ownerUid) {

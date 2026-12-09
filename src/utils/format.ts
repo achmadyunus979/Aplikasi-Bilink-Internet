@@ -270,6 +270,142 @@ export function buildPublicInvoiceUrl(
   return `${base}${separator}${params.toString()}`;
 }
 
+export function buildShortLocationCode(workspaceUid: string, pelangganId: string): string {
+  const normalizedKey = `${String(workspaceUid || '').trim()}|${sanitizeIdPart(pelangganId, 64)}|loc`;
+  const h1 = mix64Hash(normalizedKey, 0xcbf29ce484222325n);
+  const h2 = mix64Hash(`${normalizedKey}#l1`, 0x9e3779b97f4a7c15n);
+  const modulus = 62n ** 10n;
+  let combined = ((h1 ^ (h2 << 13n) ^ (h2 >> 19n)) & 0xffffffffffffffffn) % modulus;
+  let out = '';
+  for (let i = 0; i < 10; i++) {
+    out = SHORT_CODE_ALPHABET[Number(combined % 62n)] + out;
+    combined /= 62n;
+  }
+  return out;
+}
+
+export function buildPublicLocationUrl(
+  baseSetting: string | undefined,
+  pelangganId: string,
+  workspaceUid?: string
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const rawBase = (baseSetting || '').trim().replace(/\/+$/, '');
+  const hasExplicitLegacyExec =
+    Boolean(rawBase) && (rawBase.includes('?') || /\/exec$/i.test(rawBase));
+  const baseOrigin =
+    !hasExplicitLegacyExec && rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : origin;
+
+  if (workspaceUid) {
+    const code = buildShortLocationCode(workspaceUid, pelangganId);
+    return `${baseOrigin}/l/${code}`;
+  }
+  return `${origin}/?loc=${encodeURIComponent(pelangganId)}`;
+}
+
+export function isValidCoordPair(lat: unknown, lng: unknown): boolean {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  return lat !== 0 || lng !== 0;
+}
+
+export function parseGoogleMapsCoords(input: string | undefined | null): { lat: number; lng: number } | null {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+
+  const tryPair = (latStr: string, lngStr: string): { lat: number; lng: number } | null => {
+    const lat = Number(latStr);
+    const lng = Number(lngStr);
+    if (!isValidCoordPair(lat, lng)) return null;
+    return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+  };
+
+  // 1. Direct "lat, lng" input
+  const plainMatch = raw.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+  if (plainMatch) {
+    const res = tryPair(plainMatch[1], plainMatch[2]);
+    if (res) return res;
+  }
+
+  // 2. Protobuf place coordinates "!3dLAT!4dLNG"
+  const protoMatch = raw.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+  if (protoMatch) {
+    const res = tryPair(protoMatch[1], protoMatch[2]);
+    if (res) return res;
+  }
+
+  // 3. Path "@LAT,LNG"
+  const atMatch = raw.match(/@(-?\d{1,2}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)/);
+  if (atMatch) {
+    const res = tryPair(atMatch[1], atMatch[2]);
+    if (res) return res;
+  }
+
+  // 4. Query params (?q=LAT,LNG, &query=LAT,LNG, &destination=LAT,LNG, &ll=LAT,LNG, &center=LAT,LNG)
+  const queryMatch = raw.match(
+    /(?:[?&](?:q|query|destination|ll|center|sll)=)(-?\d{1,2}(?:\.\d+)?)(?:,|%2C)\s*(-?\d{1,3}(?:\.\d+)?)/i
+  );
+  if (queryMatch) {
+    const res = tryPair(queryMatch[1], queryMatch[2]);
+    if (res) return res;
+  }
+
+  return null;
+}
+
+export function normalizeMapsUrlInput(raw: string | undefined | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed.slice(0, 500);
+  const coords = parseGoogleMapsCoords(trimmed);
+  if (coords) {
+    return `https://www.google.com/maps?q=${coords.lat},${coords.lng}`;
+  }
+  return trimmed.slice(0, 500);
+}
+
+export function buildGoogleMapsDirectionsUrl(options: {
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl?: string;
+  address?: string;
+}): string {
+  if (isValidCoordPair(options.lat, options.lng)) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${options.lat},${options.lng}`;
+  }
+  const parsed = parseGoogleMapsCoords(options.mapsUrl);
+  if (parsed) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${parsed.lat},${parsed.lng}`;
+  }
+  const cleanUrl = String(options.mapsUrl || '').trim();
+  if (/^https?:\/\//i.test(cleanUrl)) {
+    return cleanUrl;
+  }
+  const cleanAddr = String(options.address || '').trim();
+  if (cleanAddr) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(cleanAddr)}`;
+  }
+  return '';
+}
+
+export function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
 export function compileWaTemplate(
   template: string,
   pelanggan: Pelanggan,

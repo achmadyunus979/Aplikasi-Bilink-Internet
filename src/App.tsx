@@ -68,6 +68,7 @@ import {
 import { buildShortInvoiceCode, getCurrentMonth, getTodayDate } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
+import { PublicLocationView } from './components/PublicLocationView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { PembayaranView } from './components/PembayaranView.tsx';
 import { TagihanWaView } from './components/TagihanWaView.tsx';
@@ -219,6 +220,23 @@ function clearStaffSession(fbUid: string): void {
   safeStorageRemove(`${NAV_STORAGE_PREFIX}${fbUid}`);
 }
 
+function getInitialLocationRoute(): { active: boolean; locationId: string } {
+  if (typeof window === 'undefined') {
+    return { active: false, locationId: '' };
+  }
+  const path = window.location.pathname;
+  const locMatch = path.match(/(?:^|\/)l\/([a-zA-Z0-9_-]{5,128})\/?$/);
+  if (locMatch) {
+    return { active: true, locationId: locMatch[1] };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const locParam = params.get('loc') || '';
+  if (locParam && !params.has('app')) {
+    return { active: true, locationId: locParam };
+  }
+  return { active: false, locationId: '' };
+}
+
 function getInitialInvoiceRoute(): InvoiceRouteState {
   if (typeof window === 'undefined') {
     return { active: false, customerId: '', bulan: getCurrentMonth() };
@@ -299,6 +317,7 @@ export default function App() {
   const logoutMenuRef = useRef<HTMLDivElement | null>(null);
   const [preselectedCustomer, setPreselectedCustomer] = useState<Pelanggan | null>(null);
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
+  const [publicLocation, setPublicLocation] = useState(getInitialLocationRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
   const settingsRef = useRef<Partial<SettingsMap>>(settings);
   const isAuthenticatedRef = useRef(false);
@@ -357,9 +376,18 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       setPublicInvoice(getInitialInvoiceRoute());
+      setPublicLocation(getInitialLocationRoute());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openPublicLocationView = useCallback((locationId: string) => {
+    if (!locationId) return;
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', `/l/${locationId}`);
+    }
+    setPublicLocation({ active: true, locationId });
   }, []);
 
   const openPublicInvoiceView = useCallback((next: Omit<InvoiceRouteState, 'active'>) => {
@@ -1146,6 +1174,11 @@ export default function App() {
     }
   }, [user, navItems, activeNav]);
 
+  // Public Customer Location & Route (/l/<code> or ?loc=<code>) view accessible without authentication
+  if (publicLocation.active && publicLocation.locationId) {
+    return <PublicLocationView locationId={publicLocation.locationId} />;
+  }
+
   // Public Online Invoice (/n/<code> or /exec) view accessible without authentication
   if (publicInvoice.active) {
     return (
@@ -1336,7 +1369,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen relative flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="min-h-[100dvh] relative flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {themeMode === 'glass' && (
         <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
           <img
@@ -1362,7 +1395,7 @@ export default function App() {
             className="fixed inset-0 bg-black/60 backdrop-blur-sm"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative w-64 max-w-[80vw] h-full border-r app-sidebar z-10">
+          <aside className="relative w-64 max-w-[80vw] h-full border-r app-sidebar z-10 pt-safe-top pb-safe-bottom overflow-y-auto">
             <SidebarContent />
           </aside>
         </div>
@@ -1370,7 +1403,7 @@ export default function App() {
 
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
         {gmpQuotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm pt-safe-top">
             <span>
               Google Maps Platform quota reached. If you are the app owner, visit{' '}
               <a
@@ -1385,22 +1418,23 @@ export default function App() {
             </span>
           </div>
         )}
-        <header className="h-14 border-b border-[var(--border-hairline)] app-surface px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 no-print">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              className="lg:hidden p-2 rounded-lg border app-surface-muted cursor-pointer"
-              aria-label="Buka menu navigasi"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-[var(--text-muted)] hidden sm:inline">NetBill Pro</span>
-              <span className="text-[var(--text-muted)] hidden sm:inline">/</span>
-              <span className="font-bold truncate">{currentNavLabel}</span>
+        <header className="border-b border-[var(--border-hairline)] app-surface backdrop-blur-md sticky top-0 z-30 pt-safe-top no-print">
+          <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-4">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                className="lg:hidden w-11 h-11 -ml-1.5 flex items-center justify-center rounded-lg border app-surface-muted cursor-pointer shrink-0 touch-manipulation"
+                aria-label="Buka menu navigasi"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="flex items-center gap-2 text-sm truncate">
+                <span className="text-[var(--text-muted)] hidden sm:inline">NetBill Pro</span>
+                <span className="text-[var(--text-muted)] hidden sm:inline">/</span>
+                <span className="font-bold truncate">{currentNavLabel}</span>
+              </div>
             </div>
-          </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <PWAInstallButton compact />
@@ -1478,6 +1512,7 @@ export default function App() {
               )}
             </div>
           </div>
+        </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
@@ -1612,6 +1647,7 @@ export default function App() {
               staffList={staffUsers}
               settings={settings}
               userRole={user.Role}
+              onOpenPublicLocation={openPublicLocationView}
             />
           )}
 

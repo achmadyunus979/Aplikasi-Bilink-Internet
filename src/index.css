@@ -74,6 +74,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.pt-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 /* Surface helpers: crisp matte in Light/Dark, true Liquid Glass in .glass-mode */
 .app-surface {
   background-color: var(--bg-surface);

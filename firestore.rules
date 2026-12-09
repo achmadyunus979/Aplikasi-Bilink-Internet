@@ -100,7 +100,7 @@ service cloud.firestore {
 
     function isValidPelanggan(data, ownerUid, pelangganId) {
       return data.keys().hasAll(['idPelanggan', 'nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['idPelanggan', 'nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['idPelanggan', 'nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'mapsUrl', 'lat', 'lng', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
         && data.idPelanggan is string && data.idPelanggan == pelangganId && data.idPelanggan.size() >= 3 && data.idPelanggan.size() <= 64 && data.idPelanggan.matches('^[a-zA-Z0-9_\\-]+$')
         && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120
         && data.alamat is string && data.alamat.size() <= 300
@@ -111,6 +111,9 @@ service cloud.firestore {
         && data.statusLayanan in ['Aktif', 'Isolir', 'Nonaktif']
         && (!('janjiBayar' in data) || (data.janjiBayar is string && data.janjiBayar.size() <= 10 && (data.janjiBayar == '' || data.janjiBayar.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
         && (!('catatanJanjiBayar' in data) || (data.catatanJanjiBayar is string && data.catatanJanjiBayar.size() <= 200))
+        && (!('mapsUrl' in data) || (data.mapsUrl is string && data.mapsUrl.size() <= 500))
+        && (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180))
         && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
         && isValidAllowedEmails(data.allowedEmails)
         && data.createdAt is timestamp
@@ -211,6 +214,25 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicLocation(data, locationId) {
+      return data.keys().hasAll(['locationId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'alamat', 'noWa', 'paketInternet', 'statusLayanan', 'mapsUrl', 'lat', 'lng', 'ispNama', 'ispKontak', 'updatedAt'])
+        && data.keys().hasOnly(['locationId', 'ownerUid', 'idPelanggan', 'namaPelanggan', 'alamat', 'noWa', 'paketInternet', 'statusLayanan', 'mapsUrl', 'lat', 'lng', 'ispNama', 'ispKontak', 'updatedAt'])
+        && data.locationId is string && data.locationId == locationId && data.locationId.size() >= 5 && data.locationId.size() <= 128 && data.locationId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.idPelanggan is string && data.idPelanggan.size() >= 3 && data.idPelanggan.size() <= 64 && data.idPelanggan.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.namaPelanggan is string && data.namaPelanggan.size() >= 1 && data.namaPelanggan.size() <= 120
+        && data.alamat is string && data.alamat.size() <= 300
+        && data.noWa is string && data.noWa.size() <= 24
+        && data.paketInternet is string && data.paketInternet.size() >= 1 && data.paketInternet.size() <= 100
+        && data.statusLayanan in ['Aktif', 'Isolir', 'Nonaktif']
+        && data.mapsUrl is string && data.mapsUrl.size() <= 500
+        && (data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180))
+        && data.ispNama is string && data.ispNama.size() <= 120
+        && data.ispKontak is string && data.ispKontak.size() <= 32
+        && data.updatedAt is timestamp;
+    }
+
     // Boot connection check
     match /test/connection {
       allow get: if true;
@@ -306,7 +328,7 @@ service cloud.firestore {
             (
               incoming().updatedAt == request.time
               && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
-              && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['nama', 'alamat', 'noWa', 'paketInternet', 'hargaLangganan', 'tanggalJatuhTempo', 'statusLayanan', 'janjiBayar', 'catatanJanjiBayar', 'mapsUrl', 'lat', 'lng', 'updatedAt'])
             )
             || (
               isWorkspaceOwner(ownerUid)
@@ -486,6 +508,25 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['namaPelanggan', 'paketInternet', 'tanggalJatuhTempo', 'statusLayanan', 'nominal', 'statusBayar', 'idTransaksi', 'tanggalBayar', 'metodeBayar', 'ispNama', 'ispAlamat', 'ispKontak', 'infoRekening', 'daftarBank', 'qrisImage', 'updatedAt']);
       allow delete: if isValidId(invoiceId) && isVerified() && isWorkspaceMember(existing().ownerUid);
+    }
+
+    // Public customer location & route snapshots for technician field dispatch (single-document get only, no list)
+    match /publicLocations/{locationId} {
+      allow get: if isValidId(locationId);
+      allow list: if false;
+      allow create: if isValidId(locationId)
+        && isVerified()
+        && isWorkspaceMember(incoming().ownerUid)
+        && isValidPublicLocation(incoming(), locationId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(locationId)
+        && isVerified()
+        && isWorkspaceMember(existing().ownerUid)
+        && incoming().ownerUid == existing().ownerUid
+        && isValidPublicLocation(incoming(), locationId)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaPelanggan', 'alamat', 'noWa', 'paketInternet', 'statusLayanan', 'mapsUrl', 'lat', 'lng', 'ispNama', 'ispKontak', 'updatedAt']);
+      allow delete: if isValidId(locationId) && isVerified() && isWorkspaceMember(existing().ownerUid);
     }
   }
 }

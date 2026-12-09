@@ -39,6 +39,9 @@ export interface Pelanggan {
   Status_Layanan: ServiceStatus;
   Janji_Bayar?: string;
   Catatan_Janji_Bayar?: string;
+  Maps_Url?: string;
+  Lat?: number | null;
+  Lng?: number | null;
 }
 
 export interface Pembayaran {
@@ -175,4 +178,20 @@ export interface PublicInvoiceData {
     qrisImage: string;
     linkInvoiceBase: string;
   };
+}
+
+export interface PublicLocationData {
+  locationId: string;
+  ownerUid: string;
+  idPelanggan: string;
+  namaPelanggan: string;
+  alamat: string;
+  noWa: string;
+  paketInternet: string;
+  statusLayanan: ServiceStatus;
+  mapsUrl: string;
+  lat: number | null;
+  lng: number | null;
+  ispNama: string;
+  ispKontak: string;
 }

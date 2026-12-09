@@ -1,11 +1,18 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  Copy,
   Download,
   Edit3,
+  ExternalLink,
   FileSpreadsheet,
+  MapPin,
+  MessageCircle,
+  Navigation,
   Plus,
   Search,
+  Share2,
   Trash2,
   Upload,
   X,
@@ -14,6 +21,7 @@ import {
   deletePelangganDoc,
   importAllSheetsToFirestore,
   savePelangganDoc,
+  syncPublicLocationSnapshot,
 } from '../services/firestoreService.ts';
 import {
   buildCustomerVoiceText,
@@ -22,13 +30,23 @@ import {
   unmarkCustomerPending,
   unlockAudioPlayback,
 } from '../utils/aiVoice.ts';
-import { formatRupiah, formatShortDateId, normalizeWaNumber } from '../utils/format.ts';
+import {
+  buildGoogleMapsDirectionsUrl,
+  buildPublicLocationUrl,
+  buildShortLocationCode,
+  formatRupiah,
+  formatShortDateId,
+  isValidCoordPair,
+  normalizeWaNumber,
+  parseGoogleMapsCoords,
+} from '../utils/format.ts';
 import {
   exportAllSheetsToExcel,
   exportPelangganTemplate,
   exportSingleTable,
   parseAnyBackupFile,
 } from '../utils/sheetExport.ts';
+import { CustomerLocationMap } from './CustomerLocationMap.tsx';
 import type {
   Pelanggan,
   Pembayaran,
@@ -47,6 +65,7 @@ interface PelangganViewProps {
   staffList: UserAccount[];
   settings: Partial<SettingsMap>;
   userRole: UserRole;
+  onOpenPublicLocation?: (locationId: string) => void;
 }
 
 const EMPTY_FORM: Omit<Pelanggan, 'ID_Pelanggan'> & { ID_Pelanggan?: string } = {
@@ -60,6 +79,9 @@ const EMPTY_FORM: Omit<Pelanggan, 'ID_Pelanggan'> & { ID_Pelanggan?: string } = 
   Status_Layanan: 'Aktif',
   Janji_Bayar: '',
   Catatan_Janji_Bayar: '',
+  Maps_Url: '',
+  Lat: null,
+  Lng: null,
 };
 
 export const PelangganView: React.FC<PelangganViewProps> = ({
@@ -70,15 +92,28 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   staffList,
   settings,
   userRole,
+  onOpenPublicLocation,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ServiceStatus>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [showMapPicker, setShowMapPicker] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Pelanggan | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [mapViewerTarget, setMapViewerTarget] = useState<Pelanggan | null>(null);
+  const [shareTarget, setShareTarget] = useState<{
+    customer: Pelanggan;
+    locationId: string;
+    publicUrl: string;
+    gmapsUrl: string;
+    syncing: boolean;
+    syncError: string;
+  } | null>(null);
+  const [techWaInput, setTechWaInput] = useState('');
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -105,17 +140,75 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   const openCreate = () => {
     setEditingId(null);
     setForm(EMPTY_FORM);
+    setShowMapPicker(false);
     setModalOpen(true);
   };
 
   const openEdit = (cust: Pelanggan) => {
     setEditingId(cust.ID_Pelanggan);
+    const parsedFromUrl =
+      !isValidCoordPair(cust.Lat, cust.Lng) && cust.Maps_Url
+        ? parseGoogleMapsCoords(cust.Maps_Url)
+        : null;
     setForm({
       ...cust,
       Janji_Bayar: cust.Janji_Bayar || '',
       Catatan_Janji_Bayar: cust.Catatan_Janji_Bayar || '',
+      Maps_Url: cust.Maps_Url || '',
+      Lat: isValidCoordPair(cust.Lat, cust.Lng)
+        ? Number(cust.Lat)
+        : parsedFromUrl?.lat ?? null,
+      Lng: isValidCoordPair(cust.Lat, cust.Lng)
+        ? Number(cust.Lng)
+        : parsedFromUrl?.lng ?? null,
     });
+    setShowMapPicker(Boolean(cust.Maps_Url || isValidCoordPair(cust.Lat, cust.Lng)));
     setModalOpen(true);
+  };
+
+  const handleOpenShareWa = async (cust: Pelanggan) => {
+    const locationId = buildShortLocationCode(ownerUid, cust.ID_Pelanggan);
+    const publicUrl = buildPublicLocationUrl(
+      settings.LINK_INVOICE_BASE,
+      cust.ID_Pelanggan,
+      ownerUid
+    );
+    const gmapsUrl = buildGoogleMapsDirectionsUrl({
+      lat: cust.Lat,
+      lng: cust.Lng,
+      mapsUrl: cust.Maps_Url,
+      address: cust.Alamat,
+    });
+    setCopiedShareLink(false);
+    setShareTarget({
+      customer: cust,
+      locationId,
+      publicUrl,
+      gmapsUrl,
+      syncing: true,
+      syncError: '',
+    });
+
+    try {
+      await syncPublicLocationSnapshot(ownerUid, cust, settings);
+      setShareTarget((prev) =>
+        prev && prev.customer.ID_Pelanggan === cust.ID_Pelanggan
+          ? { ...prev, syncing: false }
+          : prev
+      );
+    } catch (err) {
+      setShareTarget((prev) =>
+        prev && prev.customer.ID_Pelanggan === cust.ID_Pelanggan
+          ? {
+              ...prev,
+              syncing: false,
+              syncError:
+                (err as Error).message ||
+                'Gagal menyinkronkan kartu lokasi online. Gunakan link Google Maps langsung.',
+            }
+          : prev
+      );
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -136,7 +229,11 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
       if (editingId) {
         const prevCust = customers.find((c) => c.ID_Pelanggan === editingId);
-        await savePelangganDoc(ownerUid, customers, { ...payload, ID_Pelanggan: editingId }, true);
+        const nextCust = { ...payload, ID_Pelanggan: editingId };
+        await savePelangganDoc(ownerUid, customers, nextCust, true);
+        if (nextCust.Maps_Url || isValidCoordPair(nextCust.Lat, nextCust.Lng)) {
+          void syncPublicLocationSnapshot(ownerUid, nextCust as Pelanggan, settings).catch(() => {});
+        }
         setNotice({ type: 'success', text: `Data pelanggan ${editingId} berhasil diperbarui & tersinkron.` });
         if (voiceEnabled && prevCust) {
           if (payload.Status_Layanan && prevCust.Status_Layanan !== payload.Status_Layanan) {
@@ -445,26 +542,52 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                   </td>
                   {canEditStatus && (
                     <td className="py-3 pl-3 text-right whitespace-nowrap">
-                      {isAdmin && (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(c)}
-                            title="Edit Pelanggan"
-                            className="p-1.5 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(c)}
-                            title="Hapus Pelanggan"
-                            className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setMapViewerTarget(c)}
+                          title="Lihat Peta & Rute Pelanggan"
+                          aria-label={`Peta lokasi ${c.Nama}`}
+                          className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                            isValidCoordPair(c.Lat, c.Lng) || Boolean(c.Maps_Url)
+                              ? 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20'
+                              : 'app-surface-muted text-[var(--text-muted)] hover:opacity-80'
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenShareWa(c)}
+                          title="Bagikan Lokasi & Rute via WhatsApp"
+                          aria-label={`Bagikan lokasi ${c.Nama} ke WhatsApp`}
+                          className="p-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 cursor-pointer transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </button>
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(c)}
+                              title="Edit Pelanggan"
+                              aria-label={`Edit ${c.Nama}`}
+                              className="p-1.5 rounded-lg border app-surface-muted hover:opacity-80 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(c)}
+                              title="Hapus Pelanggan"
+                              aria-label={`Hapus ${c.Nama}`}
+                              className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -477,8 +600,8 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
       {/* Add/Edit Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border app-surface overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
+          <div className="w-full max-w-xl max-h-[92dvh] flex flex-col rounded-xl border app-surface overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
               <h3 className="text-sm font-bold">
                 {editingId ? `Edit Pelanggan ${editingId}` : 'Tambah Pelanggan Baru'}
               </h3>
@@ -491,7 +614,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="p-5 space-y-3.5 text-xs">
+            <form onSubmit={handleSave} className="p-5 space-y-3.5 text-xs overflow-y-auto">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium mb-1">ID Pelanggan (opsional)</label>
@@ -525,6 +648,77 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                   required
                   className="w-full px-3 py-2 rounded-lg border app-surface-muted"
                 />
+              </div>
+
+              {/* Lokasi Google Maps & Koordinat */}
+              <div className="p-3 rounded-xl border app-surface-muted space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-semibold flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>URL / Titik Lokasi Google Maps (Opsional)</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {(form.Maps_Url || isValidCoordPair(form.Lat, form.Lng)) && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, Maps_Url: '', Lat: null, Lng: null })}
+                        className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                      >
+                        Hapus Pin
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMapPicker((prev) => !prev)}
+                      className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {showMapPicker ? 'Sembunyikan Peta' : 'Pilih Titik di Peta'}
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={form.Maps_Url || ''}
+                  onChange={(e) => {
+                    const nextUrl = e.target.value;
+                    const parsed = parseGoogleMapsCoords(nextUrl);
+                    setForm((prev) => ({
+                      ...prev,
+                      Maps_Url: nextUrl,
+                      ...(parsed ? { Lat: parsed.lat, Lng: parsed.lng } : {}),
+                    }));
+                  }}
+                  maxLength={500}
+                  placeholder="Tempel link Google Maps atau koordinat (-6.2088, 106.8456)"
+                  className="w-full px-3 py-2 rounded-lg border app-surface font-mono text-[11px]"
+                />
+
+                {isValidCoordPair(form.Lat, form.Lng) && (
+                  <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                    Koordinat pin tersimpan: {Number(form.Lat).toFixed(6)}, {Number(form.Lng).toFixed(6)}
+                  </div>
+                )}
+
+                {showMapPicker && (
+                  <div className="pt-1">
+                    <CustomerLocationMap
+                      mode="picker"
+                      customerLat={form.Lat}
+                      customerLng={form.Lng}
+                      customerName={form.Nama || 'Titik Rumah Pelanggan'}
+                      heightClass="h-52 sm:h-60"
+                      onSelectLocation={(lat, lng) => {
+                        setForm((prev) => ({
+                          ...prev,
+                          Lat: lat,
+                          Lng: lng,
+                          Maps_Url: `https://www.google.com/maps?q=${lat},${lng}`,
+                        }));
+                      }}
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -644,6 +838,250 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Map & Route Viewer Modal */}
+      {mapViewerTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={() => setMapViewerTarget(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-xl border app-surface overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)] shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold truncate flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>Peta &amp; Rute · {mapViewerTarget.Nama}</span>
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)] truncate">
+                  {mapViewerTarget.ID_Pelanggan} · {mapViewerTarget.Alamat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapViewerTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
+                aria-label="Tutup peta lokasi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto text-xs">
+              <CustomerLocationMap
+                mode="route"
+                customerLat={mapViewerTarget.Lat}
+                customerLng={mapViewerTarget.Lng}
+                customerName={mapViewerTarget.Nama}
+                customerAddress={mapViewerTarget.Alamat}
+                mapsUrl={mapViewerTarget.Maps_Url}
+                heightClass="h-64 sm:h-80"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-hairline)]">
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  WA Pelanggan: <span className="font-mono">+{mapViewerTarget.No_WA}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = mapViewerTarget;
+                      setMapViewerTarget(null);
+                      void handleOpenShareWa(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-500/20 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Bagikan ke WA Teknisi</span>
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = mapViewerTarget;
+                        setMapViewerTarget(null);
+                        openEdit(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Ubah Titik Peta</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share Location & Route via WhatsApp Modal */}
+      {shareTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={() => setShareTarget(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border app-surface overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-hairline)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Share2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <h3 className="text-sm font-bold truncate">
+                  Bagikan Lokasi Teknisi · {shareTarget.customer.Nama}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-muted)] cursor-pointer shrink-0"
+                aria-label="Tutup bagikan WhatsApp"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const cust = shareTarget.customer;
+              const linkToShare = shareTarget.syncError
+                ? shareTarget.gmapsUrl
+                : shareTarget.publicUrl;
+              const waLines = [
+                `*TUGAS TEKNISI / LOKASI PELANGGAN*`,
+                `Nama: ${cust.Nama} (${cust.ID_Pelanggan})`,
+                `Paket: ${cust.Paket_Internet} · Status: ${cust.Status_Layanan}`,
+                `No. WA Pelanggan: +${normalizeWaNumber(cust.No_WA)}`,
+                `Alamat: ${cust.Alamat || '-'}`,
+                '',
+                `Buka Peta, Rute & Kontak Online (Tanpa Login):`,
+                shareTarget.publicUrl,
+                ...(shareTarget.gmapsUrl && shareTarget.gmapsUrl !== shareTarget.publicUrl
+                  ? ['', `Navigasi Langsung Google Maps:`, shareTarget.gmapsUrl]
+                  : []),
+              ];
+              const waText = waLines.join('\n');
+              const targetWa = normalizeWaNumber(techWaInput);
+              const waHref = targetWa
+                ? `https://wa.me/${targetWa}?text=${encodeURIComponent(waText)}`
+                : `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
+
+              return (
+                <div className="p-5 space-y-4 text-xs">
+                  {shareTarget.syncing ? (
+                    <div className="p-2.5 rounded-lg border app-surface-muted text-[var(--text-muted)]">
+                      Menyiapkan link kartu peta &amp; rute online...
+                    </div>
+                  ) : shareTarget.syncError ? (
+                    <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300">
+                      {shareTarget.syncError}
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-lg border border-emerald-500/35 bg-emerald-500/10 space-y-1.5">
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                        Link Kartu Peta &amp; Rute Online Siap Dibagikan
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] truncate text-[var(--text-primary)]">
+                          {shareTarget.publicUrl}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(linkToShare);
+                              setCopiedShareLink(true);
+                              window.setTimeout(() => setCopiedShareLink(false), 2000);
+                            } catch {
+                              // ignore clipboard restrictions
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border app-surface text-[11px] font-semibold shrink-0 cursor-pointer"
+                        >
+                          {copiedShareLink ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-500" />
+                              <span>Tersalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Salin</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-medium mb-1">
+                      Nomor WA Teknisi (opsional — kosongkan untuk pilih kontak di WhatsApp)
+                    </label>
+                    <input
+                      type="text"
+                      value={techWaInput}
+                      onChange={(e) => setTechWaInput(e.target.value)}
+                      placeholder="Contoh: 081234567890"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="font-medium mb-1 text-[var(--text-muted)]">Pratinjau Pesan WhatsApp</div>
+                    <pre className="p-3 rounded-lg border app-surface-muted text-[11px] whitespace-pre-wrap font-sans leading-relaxed max-h-44 overflow-y-auto">
+                      {waText}
+                    </pre>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenPublicLocation && !shareTarget.syncing && !shareTarget.syncError && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const locId = shareTarget.locationId;
+                            setShareTarget(null);
+                            onOpenPublicLocation(locId);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border app-surface-muted font-semibold hover:opacity-85 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-sky-500" />
+                          <span>Pratinjau Link</span>
+                        </button>
+                      )}
+                      {shareTarget.gmapsUrl && (
+                        <a
+                          href={shareTarget.gmapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border app-surface-muted font-semibold hover:opacity-85"
+                        >
+                          <Navigation className="w-3.5 h-3.5 text-sky-500" />
+                          <span>Google Maps</span>
+                        </a>
+                      )}
+                    </div>
+
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{targetWa ? 'Kirim ke Teknisi' : 'Pilih Kontak & Kirim WA'}</span>
+                    </a>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

@@ -49,6 +49,9 @@
         "statusLayanan": { "type": "string", "enum": ["Aktif", "Isolir", "Nonaktif"] },
         "janjiBayar": { "type": "string", "maxLength": 10, "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" },
         "catatanJanjiBayar": { "type": "string", "maxLength": 200 },
+        "mapsUrl": { "type": "string", "maxLength": 500 },
+        "lat": { "type": ["number", "null"] },
+        "lng": { "type": ["number", "null"] },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -172,6 +175,28 @@
       "properties": {
         "ok": { "type": "boolean" }
       }
+    },
+    "PublicLocationDoc": {
+      "title": "PublicLocationDoc",
+      "description": "Public customer location & route dispatch card accessible via short link for technicians",
+      "type": "object",
+      "properties": {
+        "locationId": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idPelanggan": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaPelanggan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "alamat": { "type": "string", "maxLength": 300 },
+        "noWa": { "type": "string", "maxLength": 24 },
+        "paketInternet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "statusLayanan": { "type": "string", "enum": ["Aktif", "Isolir", "Nonaktif"] },
+        "mapsUrl": { "type": "string", "maxLength": 500 },
+        "lat": { "type": ["number", "null"] },
+        "lng": { "type": ["number", "null"] },
+        "ispNama": { "type": "string", "maxLength": 120 },
+        "ispKontak": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["locationId", "ownerUid", "idPelanggan", "namaPelanggan", "alamat", "noWa", "paketInternet", "statusLayanan", "mapsUrl", "lat", "lng", "ispNama", "ispKontak", "updatedAt"]
     }
   },
   "firestore": {
@@ -210,6 +235,10 @@
     "/publicInvoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/PublicInvoiceDoc" },
       "description": "Non-PII single-document public invoice snapshots for customer viewing"
+    },
+    "/publicLocations/{locationId}": {
+      "schema": { "$ref": "#/entities/PublicLocationDoc" },
+      "description": "Public single-document customer location & route snapshots for technician field dispatch"
     }
   }
 }
