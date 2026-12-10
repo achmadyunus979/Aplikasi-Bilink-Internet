@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Camera,
@@ -39,6 +40,7 @@ import {
 } from './services/firestoreService.ts';
 import {
   buildAttendanceVoiceText,
+  buildAutoIsolirVoiceText,
   buildCustomerVoiceText,
   buildExpenseVoiceText,
   buildPaymentVoiceText,
@@ -51,6 +53,7 @@ import {
   markPaymentVoiceHandled,
   speakAiText,
   speakAttendanceAnnouncement,
+  speakAutoIsolirAnnouncement,
   speakCustomerAnnouncement,
   speakExpenseAnnouncement,
   speakPaymentAnnouncement,
@@ -68,7 +71,7 @@ import {
   stopBackgroundRuntime,
   updateBackgroundRuntimeName,
 } from './utils/backgroundRuntime.ts';
-import { buildShortInvoiceCode, getCurrentMonth, getTodayDate } from './utils/format.ts';
+import { buildShortInvoiceCode, formatShortDateId, getCurrentMonth, getTodayDate } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
 import { PublicLocationView } from './components/PublicLocationView.tsx';
@@ -329,6 +332,15 @@ export default function App() {
   const [todayTick, setTodayTick] = useState(() => getTodayDate());
   const autoIsolirRunningRef = useRef(false);
   const autoIsolirLastSigRef = useRef('');
+  const isolirSummaryNotifiedKeyRef = useRef('');
+  const [autoIsolirAlert, setAutoIsolirAlert] = useState<{
+    mode: 'auto-isolated' | 'due-today-summary';
+    title: string;
+    message: string;
+    voiceText: string;
+    count: number;
+    dateStr: string;
+  } | null>(null);
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
   const [absensiList, setAbsensiList] = useState<AbsensiRecord[]>([]);
   const [absensiSyncError, setAbsensiSyncError] = useState('');
@@ -960,6 +972,9 @@ export default function App() {
     return () => {
       setPelangganLoadedUid('');
       setPembayaranLoadedUid('');
+      autoIsolirLastSigRef.current = '';
+      isolirSummaryNotifiedKeyRef.current = '';
+      setAutoIsolirAlert(null);
       unsub1();
       unsub2();
       unsub3();
@@ -998,30 +1013,108 @@ export default function App() {
       return;
     }
 
+    const triggerAlertVoice = (voiceText: string) => {
+      const curSettings = settingsRef.current;
+      if (curSettings.AI_VOICE_ENABLED === 'false' || !voiceText) return;
+      const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+      const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+      const delayMs = welcomeNotice?.voiceStatus === 'speaking' ? 2800 : 250;
+      window.setTimeout(() => {
+        void speakAutoIsolirAnnouncement(voiceText, voiceName, engine);
+      }, delayMs);
+    };
+
+    const formatNamesPreview = (items: Pelanggan[]) => {
+      const shown = items.slice(0, 4).map((c) => c.Nama);
+      return items.length > 4
+        ? `${shown.join(', ')}, dan ${items.length - 4} lainnya`
+        : shown.join(', ');
+    };
+
     const targets = findAutoIsolirTargets(
       pelangganList,
       pembayaranList,
       activeWorkspaceUid,
       todayTick
     );
-    if (targets.length === 0) return;
 
-    const sig = `${activeWorkspaceUid}:${todayTick}:${targets
-      .map((t) => t.ID_Pelanggan)
-      .sort()
-      .join(',')}`;
-    if (autoIsolirRunningRef.current || autoIsolirLastSigRef.current === sig) return;
+    if (targets.length > 0) {
+      const sig = `${activeWorkspaceUid}:${todayTick}:${targets
+        .map((t) => t.ID_Pelanggan)
+        .sort()
+        .join(',')}`;
+      if (autoIsolirRunningRef.current || autoIsolirLastSigRef.current === sig) return;
 
-    autoIsolirRunningRef.current = true;
-    autoIsolirLastSigRef.current = sig;
+      autoIsolirRunningRef.current = true;
+      autoIsolirLastSigRef.current = sig;
 
-    for (const t of targets) {
-      markCustomerVoiceHandled(t.ID_Pelanggan, 15_000);
+      for (const t of targets) {
+        markCustomerVoiceHandled(t.ID_Pelanggan, 15_000);
+      }
+
+      void autoIsolateOverduePelanggan(activeWorkspaceUid, targets)
+        .then((updatedIds) => {
+          if (updatedIds.length === 0) return;
+          const updatedSet = new Set(updatedIds);
+          const isolated = targets.filter((t) => updatedSet.has(t.ID_Pelanggan));
+          const voiceText = buildAutoIsolirVoiceText(
+            isolated.map((c) => ({
+              nama: c.Nama,
+              tanggalJatuhTempo: c.Tanggal_Jatuh_Tempo,
+            })),
+            'auto-isolated'
+          );
+          isolirSummaryNotifiedKeyRef.current = `${activeWorkspaceUid}:${todayTick}`;
+          setAutoIsolirAlert({
+            mode: 'auto-isolated',
+            title: 'Peringatan Isolir Otomatis',
+            message: `${isolated.length} pelanggan (${formatNamesPreview(isolated)}) otomatis berubah menjadi Isolir karena memasuki jatuh tempo tanpa janji bayar aktif.`,
+            voiceText,
+            count: isolated.length,
+            dateStr: todayTick,
+          });
+          triggerAlertVoice(voiceText);
+        })
+        .finally(() => {
+          autoIsolirRunningRef.current = false;
+        });
+      return;
     }
 
-    void autoIsolateOverduePelanggan(activeWorkspaceUid, targets).finally(() => {
-      autoIsolirRunningRef.current = false;
+    const summaryKey = `${activeWorkspaceUid}:${todayTick}`;
+    if (isolirSummaryNotifiedKeyRef.current === summaryKey) return;
+
+    const currentMonth = todayTick.slice(0, 7);
+    const todayDay = Number(todayTick.slice(8, 10)) || 1;
+    const paidThisMonthIds = new Set(
+      pembayaranList.filter((p) => p.Bulan_Tagihan === currentMonth).map((p) => p.ID_Pelanggan)
+    );
+    const dueTodayIsolir = pelangganList.filter((c) => {
+      if (c.Status_Layanan !== 'Isolir') return false;
+      if (paidThisMonthIds.has(c.ID_Pelanggan)) return false;
+      const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
+      return dueDay === todayDay;
     });
+
+    isolirSummaryNotifiedKeyRef.current = summaryKey;
+    if (dueTodayIsolir.length === 0) return;
+
+    const voiceText = buildAutoIsolirVoiceText(
+      dueTodayIsolir.map((c) => ({
+        nama: c.Nama,
+        tanggalJatuhTempo: c.Tanggal_Jatuh_Tempo,
+      })),
+      'due-today-summary'
+    );
+    setAutoIsolirAlert({
+      mode: 'due-today-summary',
+      title: 'Peringatan Jatuh Tempo Hari Ini',
+      message: `${dueTodayIsolir.length} pelanggan (${formatNamesPreview(dueTodayIsolir)}) berstatus Isolir pada jatuh tempo tanggal ${todayDay} dan belum melakukan pembayaran bulan ini.`,
+      voiceText,
+      count: dueTodayIsolir.length,
+      dateStr: todayTick,
+    });
+    triggerAlertVoice(voiceText);
   }, [
     firebaseUser,
     user,
@@ -1032,6 +1125,7 @@ export default function App() {
     pelangganList,
     pembayaranList,
     todayTick,
+    welcomeNotice?.voiceStatus,
   ]);
 
   // Persist active navigation and period per Google account so refresh stays in place
@@ -1724,6 +1818,63 @@ export default function App() {
                     setWelcomeNotice(null);
                   }}
                   aria-label="Tutup ucapan selamat datang"
+                  className="p-1.5 rounded-lg border app-surface text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {autoIsolirAlert && (
+            <div className="mb-6 p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{autoIsolirAlert.title}</span>
+                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                    · {autoIsolirAlert.count} pelanggan · {formatShortDateId(autoIsolirAlert.dateStr)}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {autoIsolirAlert.message}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioPlayback();
+                    void speakAutoIsolirAnnouncement(
+                      autoIsolirAlert.voiceText,
+                      settings.AI_VOICE_NAME || 'Kore',
+                      settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface text-xs font-semibold hover:opacity-85 cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Putar Suara</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveNav(
+                      user.Role === 'Admin' || user.Role === 'Teknisi' ? 'pelanggan' : 'tagihan'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <span>
+                    {user.Role === 'Admin' || user.Role === 'Teknisi'
+                      ? 'Lihat Pelanggan'
+                      : 'Lihat Tagihan WA'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoIsolirAlert(null)}
+                  aria-label="Tutup peringatan isolir"
                   className="p-1.5 rounded-lg border app-surface text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />

@@ -684,3 +684,49 @@ export async function speakCustomerAnnouncement(
     notifTitle: 'Update Pelanggan',
   });
 }
+
+export function buildAutoIsolirVoiceText(
+  customers: Array<{ nama: string; tanggalJatuhTempo?: number }>,
+  mode: 'auto-isolated' | 'due-today-summary'
+): string {
+  const count = customers.length;
+  if (count === 0) return '';
+  const names = customers.map((c) => c.nama.trim() || 'Pelanggan');
+  const firstDue = customers[0]?.tanggalJatuhTempo;
+  const duePhrase = firstDue ? ` tanggal ${firstDue}` : '';
+
+  if (mode === 'auto-isolated') {
+    if (count === 1) {
+      return `Peringatan isolir otomatis. Pelanggan ${names[0]} memasuki jatuh tempo${duePhrase} tanpa janji bayar, status layanan diubah menjadi isolir.`;
+    }
+    if (count <= 3) {
+      return `Peringatan isolir otomatis. Sebanyak ${count} pelanggan memasuki jatuh tempo tanpa janji bayar, yaitu ${names.join(', ')}, telah diubah statusnya menjadi isolir.`;
+    }
+    return `Peringatan isolir otomatis. Sebanyak ${count} pelanggan memasuki jatuh tempo tanpa janji bayar, termasuk ${names.slice(0, 3).join(', ')}, telah diubah statusnya menjadi isolir.`;
+  }
+
+  if (count === 1) {
+    return `Peringatan jatuh tempo hari ini. Pelanggan ${names[0]} berstatus isolir dan belum melakukan pembayaran.`;
+  }
+  if (count <= 3) {
+    return `Peringatan jatuh tempo hari ini. Terdapat ${count} pelanggan berstatus isolir yang belum membayar, yaitu ${names.join(', ')}.`;
+  }
+  return `Peringatan jatuh tempo hari ini. Terdapat ${count} pelanggan berstatus isolir yang belum membayar, termasuk ${names.slice(0, 3).join(', ')}.`;
+}
+
+export async function speakAutoIsolirAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten operasional ISP berbahasa Indonesia yang tegas, jelas, dan informatif';
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Peringatan Isolir Jatuh Tempo',
+    notifTag: 'auto-isolir-alert',
+  });
+}
+
