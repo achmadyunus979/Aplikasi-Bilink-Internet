@@ -240,7 +240,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
           q &&
           !item.pelanggan.Nama.toLowerCase().includes(q) &&
           !item.pelanggan.ID_Pelanggan.toLowerCase().includes(q) &&
-          !item.pelanggan.Alamat.toLowerCase().includes(q)
+          !item.pelanggan.Alamat.toLowerCase().includes(q) &&
+          !item.pelanggan.No_WA.toLowerCase().includes(q)
         ) {
           return false;
         }
@@ -637,13 +638,13 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
               ))}
             </div>
 
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-72">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari pelanggan..."
+                placeholder="Cari nama, alamat, ID, atau WA..."
                 className="w-full pl-8 pr-3 py-2 rounded-lg border app-surface-muted text-xs"
               />
             </div>
@@ -705,7 +706,12 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     <tr key={pelanggan.ID_Pelanggan} className="hover:bg-[var(--bg-surface-muted)]/60">
                       <td className="py-3 pr-3">
                         <div className="font-semibold">{pelanggan.Nama}</div>
-                        <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                        {pelanggan.Alamat && (
+                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                            {pelanggan.Alamat}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
                           {pelanggan.ID_Pelanggan} · +{waNum}
                         </div>
                       </td>
@@ -993,7 +999,12 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
               <div className="p-3 rounded-lg border app-surface-muted flex items-center justify-between gap-3">
                 <div>
                   <div className="font-bold text-sm">{rangeModalCustomer.Nama}</div>
-                  <div className="text-[var(--text-muted)]">
+                  {rangeModalCustomer.Alamat && (
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      {rangeModalCustomer.Alamat}
+                    </div>
+                  )}
+                  <div className="text-[var(--text-muted)] mt-0.5">
                     {rangeModalCustomer.ID_Pelanggan} · {rangeModalCustomer.Paket_Internet}
                   </div>
                 </div>
