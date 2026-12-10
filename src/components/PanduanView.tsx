@@ -113,7 +113,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Cadangkan Data Secara Berkala',
         detail:
-          'Gunakan bagian Backup & Restore Data untuk mengunduh file Excel (.xlsx) atau Backup JSON penuh sebelum melakukan perubahan data besar.',
+          'Gunakan bagian Backup & Restore Data untuk mengunduh file Excel (.xlsx) sebelum melakukan perubahan data besar.',
       },
     ],
     tips: [
