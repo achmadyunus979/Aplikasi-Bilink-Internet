@@ -97,7 +97,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
   userRole,
   onOpenPublicInvoice,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'BELUM' | 'JANJI' | 'LUNAS'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'BELUM' | 'ISOLIR' | 'JANJI' | 'LUNAS'>('ALL');
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'list' | 'template'>('list');
   const [tplTagihan, setTplTagihan] = useState(settings.TEMPLATE_TAGIHAN_WA || '');
@@ -233,6 +233,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       .filter((item) => {
         if (statusFilter === 'JANJI') {
           if (item.statusTagihan !== 'BELUM' || !item.pelanggan.Janji_Bayar) return false;
+        } else if (statusFilter === 'ISOLIR') {
+          if (item.statusTagihan !== 'BELUM' || item.pelanggan.Status_Layanan !== 'Isolir') return false;
         } else if (statusFilter !== 'ALL' && item.statusTagihan !== statusFilter) {
           return false;
         }
@@ -618,7 +620,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border app-surface-muted w-fit">
-              {(['ALL', 'BELUM', 'JANJI', 'LUNAS'] as const).map((st) => (
+              {(['ALL', 'BELUM', 'ISOLIR', 'JANJI', 'LUNAS'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -631,6 +633,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                     ? 'Semua'
                     : st === 'BELUM'
                     ? 'Belum Lunas'
+                    : st === 'ISOLIR'
+                    ? 'Isolir'
                     : st === 'JANJI'
                     ? 'Janji Bayar'
                     : 'Lunas'}
@@ -736,6 +740,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                           className={`font-semibold ${
                             statusTagihan === 'LUNAS'
                               ? 'text-emerald-600 dark:text-emerald-400'
+                              : pelanggan.Status_Layanan === 'Isolir'
+                              ? 'text-red-500'
                               : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
@@ -744,9 +750,11 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                               ? `Lunas (${paidMonthsInRange.length} bulan)`
                               : `Lunas (${trx?.ID_Transaksi || formatBulanLabel(invoiceBulan)})`
                             : unpaidMonths.length > 1
-                            ? `Belum Bayar (${unpaidMonths.length} bulan)`
+                            ? `Belum Bayar (${unpaidMonths.length} bulan${pelanggan.Status_Layanan === 'Isolir' ? ' · Isolir' : ''})`
                             : allMonths.length > 1
-                            ? `Belum Bayar (${formatBulanLabel(unpaidMonths[0])})`
+                            ? `Belum Bayar (${formatBulanLabel(unpaidMonths[0])}${pelanggan.Status_Layanan === 'Isolir' ? ' · Isolir' : ''})`
+                            : pelanggan.Status_Layanan === 'Isolir'
+                            ? 'Belum Bayar (Isolir)'
                             : 'Belum Bayar'}
                         </span>
                         {statusTagihan === 'LUNAS' && paidMonthsInRange.length > 1 && (
