@@ -48,12 +48,12 @@ interface ChatMessage {
 type ChatEngineMode = 'auto' | 'local';
 
 const QUICK_PROMPTS = [
+  'Siapa saja pelanggan yang belum lunas bulan ini?',
   'Apa beda menu Keuangan dan menu Laporan?',
   'Bagaimana cara input pembayaran 2 bulan sekaligus?',
-  'Kenapa Nota Online hanya terbaca 1 bulan atau bulan lama?',
+  'Buatkan pesan WA sopan untuk ingatkan tagihan pelanggan',
+  'Tips cek modem pelanggan jika lampu LOS merah / putus',
   'Bagaimana solusi gagal simpan pelanggan dan tempel Maps?',
-  'Berapa jumlah pelanggan menunggak dan pemasukan bulan ini?',
-  'Bagaimana cara cetak struk thermal Bluetooth?',
 ];
 
 const CHAT_STORAGE_PREFIX = 'netbill_chat_ai_';
@@ -145,15 +145,28 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
     let nonaktif = 0;
     let tunggakanCount = 0;
     let tunggakanTotal = 0;
+    const unpaidList: Array<{ id: string; nama: string; nominal: number; jatuhTempo: number }> = [];
+    const isolirList: string[] = [];
 
     for (const c of pelangganList) {
       if (c.Status_Layanan === 'Aktif') aktif++;
-      else if (c.Status_Layanan === 'Isolir') isolir++;
-      else nonaktif++;
+      else if (c.Status_Layanan === 'Isolir') {
+        isolir++;
+        if (isolirList.length < 20) isolirList.push(c.Nama);
+      } else nonaktif++;
 
       if (c.Status_Layanan !== 'Nonaktif' && !paidIds.has(c.ID_Pelanggan)) {
+        const nom = Number(c.Harga_Langganan) || 0;
         tunggakanCount++;
-        tunggakanTotal += Number(c.Harga_Langganan) || 0;
+        tunggakanTotal += nom;
+        if (unpaidList.length < 20) {
+          unpaidList.push({
+            id: c.ID_Pelanggan,
+            nama: c.Nama,
+            nominal: nom,
+            jatuhTempo: Number(c.Tanggal_Jatuh_Tempo) || 10,
+          });
+        }
       }
     }
 
@@ -161,6 +174,32 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
     const pengeluaranBulanIni = pengeluaranList
       .filter((e) => e.Tanggal.slice(0, 7) === bulan)
       .reduce((sum, e) => sum + (Number(e.Nominal) || 0), 0);
+
+    const methodMap = new Map<string, { count: number; total: number }>();
+    for (const p of paidBulan) {
+      const m = p.Metode_Bayar || 'Lainnya';
+      const cur = methodMap.get(m) || { count: 0, total: 0 };
+      cur.count += 1;
+      cur.total += Number(p.Nominal_Bayar) || 0;
+      methodMap.set(m, cur);
+    }
+
+    const methodBreakdown = Array.from(methodMap.entries()).map(([metode, v]) => ({
+      metode,
+      count: v.count,
+      total: v.total,
+    }));
+
+    const recentPayments = [...pembayaranList]
+      .sort((a, b) => b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar))
+      .slice(0, 8)
+      .map((p) => ({
+        nama: p.Nama_Pelanggan,
+        bulan: p.Bulan_Tagihan,
+        nominal: Number(p.Nominal_Bayar) || 0,
+        metode: p.Metode_Bayar,
+        tanggal: p.Tanggal_Bayar,
+      }));
 
     return {
       ispNama: settings.NAMA_ISP || 'Ays979 Network',
@@ -178,6 +217,10 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
         transaksiBulanIni: userRole === 'Admin' ? paidBulan.length : undefined,
         pengeluaranBulanIni: userRole === 'Admin' ? pengeluaranBulanIni : undefined,
         labaBersihBulanIni: userRole === 'Admin' ? pemasukanBulanIni - pengeluaranBulanIni : undefined,
+        unpaidList,
+        isolirList,
+        methodBreakdown: userRole === 'Admin' ? methodBreakdown : undefined,
+        recentPayments: userRole === 'Admin' || userRole === 'Kasir' ? recentPayments : undefined,
       },
     };
   }, [pelangganList, pembayaranList, pengeluaranList, bulan, settings.NAMA_ISP, userRole, userName]);
@@ -390,12 +433,13 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
           <div className="max-w-2xl mx-auto py-4 sm:py-8 space-y-6">
             <div className="space-y-2">
               <h2 className="text-lg font-bold tracking-tight">
-                Halo {userName}, ada yang ingin ditanyakan tentang aplikasi?
+                Halo {userName}, silakan tanya tentang aplikasi atau hal lainnya
               </h2>
               <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-                Tanyakan apa saja mengenai cara memakai menu Pembayaran multi-bulan, Nota Online &
-                Tagihan WA, perbedaan menu Keuangan dan Laporan, input lokasi Maps pelanggan,
-                cetak struk Bluetooth, maupun ringkasan data periode {bulan}.
+                Anda bisa menanyakan cara pakai fitur aplikasi (Pembayaran multi-bulan, Nota
+                Online, Keuangan vs Laporan, Pelanggan & Maps), data tagihan periode {bulan},
+                pembuatan pesan WhatsApp pelanggan, hingga troubleshooting jaringan WiFi/ISP dan
+                pertanyaan umum lainnya.
               </p>
             </div>
 
@@ -519,7 +563,7 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
                 void handleSend();
               }
             }}
-            placeholder="Ketik pertanyaan tentang aplikasi Ays979..."
+            placeholder="Tanya tentang aplikasi, data tagihan, jaringan ISP, atau hal lainnya..."
             className="flex-1 resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-muted)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40 max-h-32"
           />
           <button

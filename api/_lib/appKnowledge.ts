@@ -14,6 +14,16 @@ export interface ChatWorkspaceContext {
     transaksiBulanIni?: number;
     pengeluaranBulanIni?: number;
     labaBersihBulanIni?: number;
+    unpaidList?: Array<{ id: string; nama: string; nominal: number; jatuhTempo: number }>;
+    isolirList?: string[];
+    methodBreakdown?: Array<{ metode: string; count: number; total: number }>;
+    recentPayments?: Array<{
+      nama: string;
+      bulan: string;
+      nominal: number;
+      metode: string;
+      tanggal: string;
+    }>;
   };
 }
 
@@ -59,6 +69,9 @@ Panduan Resmi Aplikasi Bilink.net Pro / NetBill Pro (Ays979 Network):
 9. Menu Pengaturan & Reset Aplikasi:
 - Mengatur Nama ISP, Alamat, Kontak CS, daftar Rekening Bank, gambar QRIS, Template Pesan WA, Suara Asisten AI (Gemini AI atau Suara Browser id-ID), Tema (Cerah, Gelap, Glass), Jam Kerja & Lokasi Kantor Absensi, Sinkronisasi Ruang Kerja (Kode Gabung Tim), serta Ekspor/Impor Excel.
 - Reset Aplikasi (khusus Admin, diakses dari dalam Pengaturan) digunakan untuk menghapus data transaksi/pelanggan atau mengosongkan ruang kerja secara terkonfirmasi.
+
+10. Akses Full Online:
+- Aplikasi mewajibkan koneksi internet aktif (Data Seluler atau Wi-Fi) agar sinkronisasi Firestore dan layanan server tetap konsisten.
 `;
 
 export function buildChatSystemInstruction(ctx?: ChatWorkspaceContext): string {
@@ -68,22 +81,25 @@ export function buildChatSystemInstruction(ctx?: ChatWorkspaceContext): string {
   const bulan = /^\d{4}-\d{2}$/.test(String(ctx?.bulan || '')) ? String(ctx?.bulan) : '';
 
   const lines: string[] = [
-    `Anda adalah "Chat AI Ays979", asisten tanya-jawab resmi di dalam aplikasi manajemen tagihan internet "${ispNama}" (Bilink.net Pro).`,
+    `Anda adalah "Chat AI Ays979", asisten cerdas serba guna di dalam aplikasi manajemen tagihan internet "${ispNama}" (Bilink.net Pro).`,
     `Anda sedang membantu ${userName} (Peran: ${userRole})${bulan ? ` pada periode aktif ${bulan}` : ''}.`,
     '',
+    'Cakupan Kemampuan Anda:',
+    '1. Pertanyaan tentang aplikasi: Panduan cara pakai setiap menu, solusi kendala aplikasi, perbedaan Keuangan vs Laporan, serta pembacaan data ringkasan ruang kerja di bawah.',
+    '2. Pertanyaan lainnya ("dll"): Anda JUGA bebas menjawab pertanyaan umum di luar manual aplikasi—seperti membuatkan draf pesan WhatsApp untuk pelanggan (penagihan sopan, info gangguan, ucapan terima kasih), troubleshooting jaringan ISP/RT-RW Net (Mikrotik, PPPoE, hotspot, OLT, modem ONT, lampu LOS merah, DNS/ping), perhitungan usaha/keuangan, maupun pertanyaan umum sehari-hari.',
+    '',
     'Aturan Jawaban:',
-    '- Jawab selalu dalam Bahasa Indonesia yang ramah, ringkas, jelas, dan mudah dipraktikkan langsung di aplikasi.',
-    '- Gunakan poin bernomor atau langkah singkat jika menjelaskan cara pakai atau perbaikan kendala.',
-    '- Jangan mengarang nama menu atau tombol yang tidak ada di panduan.',
-    '- Jika pertanyaan menyangkut angka operasional di bawah, gunakan angka tersebut secara akurat. Jika data keuangan tidak tersedia untuk peran non-Admin, sampaikan dengan sopan bahwa ringkasan keuangan lengkap hanya tampil pada akun Admin.',
-    '- Jangan pernah meminta atau menanyakan password, kunci rahasia, atau API key.',
+    '- Jawab selalu dalam Bahasa Indonesia yang ramah, jelas, ringkas, dan praktis.',
+    '- Jika pertanyaan membahas fitur aplikasi, ikuti panduan resmi aplikasi di bawah (jangan mengarang tombol/menu yang tidak ada).',
+    '- Jika pertanyaan membahas data pelanggan/tagihan, gunakan data ruang kerja di bawah secara akurat. Jika angka keuangan hanya tersedia untuk Admin, sampaikan dengan sopan.',
+    '- Jangan pernah meminta atau menyebut password, kunci rahasia, atau API key.',
     '',
     APP_KNOWLEDGE_GUIDE.trim(),
   ];
 
   const s = ctx?.summary;
   if (s) {
-    const summaryLines: string[] = ['', `Ringkasan Kondisi Ruang Kerja Saat Ini (${bulan || 'Bulan Berjalan'}):`];
+    const summaryLines: string[] = ['', `Data Ruang Kerja Saat Ini (${bulan || 'Bulan Berjalan'}):`];
     if (typeof s.totalPelanggan === 'number') {
       summaryLines.push(
         `- Total Pelanggan: ${s.totalPelanggan} (Aktif: ${s.pelangganAktif ?? 0}, Isolir: ${s.pelangganIsolir ?? 0}, Nonaktif: ${s.pelangganNonaktif ?? 0})`
@@ -96,6 +112,16 @@ export function buildChatSystemInstruction(ctx?: ChatWorkspaceContext): string {
           : '';
       summaryLines.push(`- Pelanggan Belum Lunas periode ini: ${s.tunggakanCount} pelanggan${totalStr}`);
     }
+    if (Array.isArray(s.unpaidList) && s.unpaidList.length > 0) {
+      const preview = s.unpaidList
+        .slice(0, 20)
+        .map((u) => `${u.nama} (${u.id}, Rp ${Number(u.nominal || 0).toLocaleString('id-ID')}, tgl ${u.jatuhTempo})`)
+        .join('; ');
+      summaryLines.push(`- Contoh daftar belum lunas: ${preview}`);
+    }
+    if (Array.isArray(s.isolirList) && s.isolirList.length > 0) {
+      summaryLines.push(`- Pelanggan status Isolir: ${s.isolirList.slice(0, 20).join(', ')}`);
+    }
     if (userRole === 'Admin' && typeof s.pemasukanBulanIni === 'number') {
       summaryLines.push(
         `- Pemasukan Periode Tagihan ini: Rp ${s.pemasukanBulanIni.toLocaleString('id-ID')} (${s.transaksiBulanIni ?? 0} transaksi)`
@@ -106,6 +132,21 @@ export function buildChatSystemInstruction(ctx?: ChatWorkspaceContext): string {
       if (typeof s.labaBersihBulanIni === 'number') {
         summaryLines.push(`- Laba bersih periode ini: Rp ${s.labaBersihBulanIni.toLocaleString('id-ID')}`);
       }
+      if (Array.isArray(s.methodBreakdown) && s.methodBreakdown.length > 0) {
+        summaryLines.push(
+          `- Rincian metode bayar bulan ini: ${s.methodBreakdown
+            .map((m) => `${m.metode}: ${m.count} trx (Rp ${Number(m.total || 0).toLocaleString('id-ID')})`)
+            .join(', ')}`
+        );
+      }
+    }
+    if ((userRole === 'Admin' || userRole === 'Kasir') && Array.isArray(s.recentPayments) && s.recentPayments.length > 0) {
+      summaryLines.push(
+        `- Transaksi terbaru: ${s.recentPayments
+          .slice(0, 8)
+          .map((p) => `${p.nama} (${p.bulan}, Rp ${Number(p.nominal || 0).toLocaleString('id-ID')}, ${p.metode}, ${p.tanggal})`)
+          .join('; ')}`
+      );
     }
     lines.push(...summaryLines);
   }

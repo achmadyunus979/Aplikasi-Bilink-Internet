@@ -16,6 +16,16 @@ export interface GuideSummaryContext {
     transaksiBulanIni?: number;
     pengeluaranBulanIni?: number;
     labaBersihBulanIni?: number;
+    unpaidList?: Array<{ id: string; nama: string; nominal: number; jatuhTempo: number }>;
+    isolirList?: string[];
+    methodBreakdown?: Array<{ metode: string; count: number; total: number }>;
+    recentPayments?: Array<{
+      nama: string;
+      bulan: string;
+      nominal: number;
+      metode: string;
+      tanggal: string;
+    }>;
   };
 }
 
@@ -26,6 +36,36 @@ interface GuideEntry {
 }
 
 const GUIDE_ENTRIES: GuideEntry[] = [
+  {
+    id: 'daftar-tunggakan',
+    keywords: ['siapa', 'belum bayar', 'belum lunas', 'menunggak', 'tunggakan', 'isolir', 'daftar'],
+    answer: (ctx) => {
+      const s = ctx?.summary;
+      if (!s) {
+        return 'Data pelanggan belum termuat. Silakan buka Dashboard terlebih dahulu.';
+      }
+      const lines = [
+        `Status Pelanggan & Tunggakan (${ctx?.bulan || 'Bulan Berjalan'}):`,
+        `- Total Pelanggan: ${s.totalPelanggan ?? 0} (Aktif: ${s.pelangganAktif ?? 0}, Isolir: ${s.pelangganIsolir ?? 0}, Nonaktif: ${s.pelangganNonaktif ?? 0})`,
+        `- Belum Lunas periode ini: ${s.tunggakanCount ?? 0} pelanggan`,
+      ];
+      if (s.unpaidList && s.unpaidList.length > 0) {
+        lines.push('Daftar yang belum lunas:');
+        s.unpaidList.slice(0, 10).forEach((u, idx) => {
+          lines.push(
+            `${idx + 1}. ${u.nama} (${u.id}) — Rp ${u.nominal.toLocaleString('id-ID')} (Jatuh tempo tgl ${u.jatuhTempo})`
+          );
+        });
+        if (s.unpaidList.length > 10) {
+          lines.push(`...dan ${s.unpaidList.length - 10} pelanggan lainnya di menu Dashboard / Tagihan WA.`);
+        }
+      }
+      if (s.isolirList && s.isolirList.length > 0) {
+        lines.push(`Status Isolir: ${s.isolirList.slice(0, 10).join(', ')}`);
+      }
+      return lines.join('\n');
+    },
+  },
   {
     id: 'keuangan-vs-laporan',
     keywords: ['keuangan', 'laporan', 'beda', 'perbedaan', 'rekap', 'kas', 'november', 'desember'],
@@ -46,7 +86,6 @@ const GUIDE_ENTRIES: GuideEntry[] = [
       '2bln',
       'sekali',
       'lunas',
-      'isolir',
       'masa aktif',
       'nominal',
     ],
@@ -69,6 +108,31 @@ const GUIDE_ENTRIES: GuideEntry[] = [
         '1. Buka menu Tagihan WA untuk mengirim pengingat tagihan atau bukti lunas langsung ke WhatsApp pelanggan.',
         '2. Tautan Nota Online (/n/kode) bisa dibuka pelanggan tanpa perlu login. Jika sudah lunas (termasuk pembayaran multi-bulan sekaligus), nota otomatis berstatus LUNAS dengan rincian semua bulan, total dibayar, dan masa aktif terbaru.',
         '3. Jika belum bayar, nota menampilkan status BELUM BAYAR beserta info rekening bank dan QRIS yang Anda atur di Pengaturan.',
+      ].join('\n'),
+  },
+  {
+    id: 'draf-pesan-wa',
+    keywords: ['pesan', 'kata', 'template', 'contoh', 'buatkan', 'sopan', 'gangguan', 'telat', 'ingatkan'],
+    answer: (ctx) =>
+      [
+        `Contoh draf pesan WhatsApp ramah (${ctx?.ispNama || 'Ays979 Network'}):`,
+        '',
+        '1) Pengingat Tagihan Sopan:',
+        `"Halo Bapak/Ibu, kami dari ${ctx?.ispNama || 'Ays979 Network'} ingin mengingatkan tagihan layanan internet bulan ini. Pembayaran bisa dilakukan via transfer/QRIS atau langsung ke petugas kami. Terima kasih atas kepercayaannya."`,
+        '',
+        '2) Info Gangguan Sementara:',
+        `"Selamat pagi/siang Bapak/Ibu. Mohon maaf atas ketidaknyamanannya, saat ini sedang ada perbaikan jaringan di area Anda agar koneksi kembali normal. Tim teknisi sedang menangani di lapangan. Terima kasih atas pengertiannya."`,
+      ].join('\n'),
+  },
+  {
+    id: 'jaringan-isp-troubleshoot',
+    keywords: ['los', 'merah', 'modem', 'ont', 'router', 'mikrotik', 'pppoe', 'putus', 'lemot', 'wifi', 'jaringan'],
+    answer: () =>
+      [
+        'Langkah cepat cek gangguan WiFi / modem pelanggan:',
+        '1. Cek lampu indikator modem (ONT): jika lampu LOS berkedip merah, kemungkinan kabel fiber optik putus, tertekuk tajam, atau konektor/pigtail kotor/longgar.',
+        '2. Cek lampu PON: jika berkedip hijau, modem belum sinkron ke OLT atau redaman terlalu tinggi (ideal biasanya -15 dBm s/d -25 dBm).',
+        '3. Jika lampu PON normal tapi tidak bisa internet: cek PPPoE secret/profil di Mikrotik, cek status Isolir di aplikasi, dan coba restart modem/router pelanggan 30 detik.',
       ].join('\n'),
   },
   {
@@ -116,7 +180,7 @@ const GUIDE_ENTRIES: GuideEntry[] = [
   },
   {
     id: 'pengaturan-sync-reset',
-    keywords: ['pengaturan', 'setting', 'bank', 'qris', 'rekening', 'template', 'tema', 'glass', 'suara', 'sync', 'gabung', 'reset', 'excel'],
+    keywords: ['pengaturan', 'setting', 'bank', 'qris', 'rekening', 'tema', 'glass', 'suara', 'sync', 'gabung', 'reset', 'excel'],
     answer: () =>
       [
         'Panduan menu Pengaturan:',
@@ -128,7 +192,7 @@ const GUIDE_ENTRIES: GuideEntry[] = [
   },
   {
     id: 'ringkasan-data',
-    keywords: ['berapa', 'tunggakan', 'pemasukan', 'pengeluaran', 'laba', 'total', 'jumlah', 'status', 'bulan ini'],
+    keywords: ['berapa', 'pemasukan', 'pengeluaran', 'laba', 'total', 'jumlah', 'status', 'bulan ini'],
     answer: (ctx) => {
       const s = ctx?.summary;
       if (!s) {
@@ -154,12 +218,12 @@ const GUIDE_ENTRIES: GuideEntry[] = [
     keywords: ['gemini', 'api key', 'ai', 'gratis', 'kuota', 'limit', 'vercel', 'error 429', '503'],
     answer: () =>
       [
-        'Cara mengaktifkan Chat AI Gemini secara gratis di Vercel:',
+        'Cara mengaktifkan Chat AI Gemini bebas (bisa jawab apa saja) secara gratis di Vercel:',
         '1. Buka Google AI Studio (aistudio.google.com) lalu login dengan akun Google Anda.',
         '2. Masuk ke menu API Keys -> klik Create API Key (Gratis Free Tier tanpa kartu kredit).',
         '3. Salin API Key tersebut, lalu buka proyek Anda di Vercel -> Settings -> Environment Variables.',
         '4. Tambahkan variabel bernama GEMINI_API_KEY dengan nilai key tadi, simpan, lalu Redeploy proyek Vercel Anda.',
-        '5. Jika kuota gratis Gemini AI sedang penuh sementara (limit per menit/hari), Chat AI Ays979 tetap bisa menjawab lewat mode Panduan Lokal.',
+        '5. Setelah aktif, Chat AI Ays979 bisa menjawab pertanyaan bebas seputar aplikasi maupun hal lainnya (jaringan ISP, draf WA, bisnis, dll).',
       ].join('\n'),
   },
 ];
@@ -187,13 +251,13 @@ export function findLocalGuideAnswer(question: string, ctx?: GuideSummaryContext
   }
 
   return [
-    `Halo${ctx?.userName ? ` ${ctx.userName}` : ''}! Saya Asisten Panduan ${ctx?.ispNama || 'Ays979'}.`,
-    'Saya bisa membantu menjelaskan cara menggunakan fitur aplikasi ini, antara lain:',
-    '1. Cara input Pembayaran 1 bulan atau multi-bulan & cetak struk thermal.',
-    '2. Cara kirim Tagihan WA dan membaca Nota Online LUNAS/BELUM BAYAR.',
-    '3. Perbedaan menu Keuangan (basis tanggal bayar) vs menu Laporan (basis bulan tagihan).',
-    '4. Pengelolaan Pelanggan, tempel link Maps, Janji Bayar, dan solusi izin Firestore.',
-    '5. Cara Absensi GPS/Kamera, Username Petugas, Pengaturan Bank/QRIS, dan pemasangan GEMINI_API_KEY gratis di Vercel.',
-    'Silakan ketik pertanyaan spesifik Anda atau pilih salah satu pertanyaan cepat di atas.',
+    `Saat ini Chat AI Ays979 sedang berjalan di mode Panduan Lokal (topik bawaan), jadi saya baru bisa menjawab topik aplikasi, draf pesan WA, data tagihan bulan ini, dan cek gangguan dasar jaringan.`,
+    'Untuk bisa menjawab pertanyaan bebas apa saja ("dll nya") secara cerdas, aktifkan mode Gemini AI gratis dengan memasang GEMINI_API_KEY dari Google AI Studio di Vercel Environment Variables.',
+    '',
+    'Topik yang langsung bisa saya jawab sekarang:',
+    '1. Siapa saja pelanggan yang belum lunas / isolir bulan ini.',
+    '2. Beda menu Keuangan vs Laporan & cara input Pembayaran multi-bulan.',
+    '3. Contoh draf pesan WA tagihan/gangguan & cek lampu LOS merah modem.',
+    '4. Panduan Nota Online, Pelanggan/Maps, Absensi, & Printer Bluetooth.',
   ].join('\n');
 }
