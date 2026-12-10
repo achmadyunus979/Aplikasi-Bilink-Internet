@@ -1478,6 +1478,106 @@ export async function autoIsolateOverduePelanggan(
   return updatedIds;
 }
 
+const MANUAL_ISOLIR_OVERRIDE_PREFIX = 'netbill_manual_isolir_';
+
+function readManualIsolirOverrideMap(ownerUid: string, todayStr: string): Record<string, string> {
+  if (typeof window === 'undefined' || !ownerUid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${MANUAL_ISOLIR_OVERRIDE_PREFIX}${ownerUid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const cleaned: Record<string, string> = {};
+    for (const [id, date] of Object.entries(parsed || {})) {
+      if (date === todayStr) cleaned[id] = date;
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+export function getManualIsolirOverridesForToday(ownerUid: string, todayStr = getTodayDate()): Set<string> {
+  return new Set(Object.keys(readManualIsolirOverrideMap(ownerUid, todayStr)));
+}
+
+export function markManualIsolirOverride(ownerUid: string, customerId: string, todayStr = getTodayDate()): void {
+  if (typeof window === 'undefined' || !ownerUid || !customerId) return;
+  try {
+    const map = readManualIsolirOverrideMap(ownerUid, todayStr);
+    map[customerId] = todayStr;
+    window.localStorage.setItem(`${MANUAL_ISOLIR_OVERRIDE_PREFIX}${ownerUid}`, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearManualIsolirOverride(ownerUid: string, customerId: string): void {
+  if (typeof window === 'undefined' || !ownerUid || !customerId) return;
+  try {
+    const todayStr = getTodayDate();
+    const map = readManualIsolirOverrideMap(ownerUid, todayStr);
+    if (customerId in map) {
+      delete map[customerId];
+      window.localStorage.setItem(`${MANUAL_ISOLIR_OVERRIDE_PREFIX}${ownerUid}`, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function findJanjiBayarRecoveryTargets(
+  pelangganList: Pelanggan[],
+  ownerUid: string,
+  todayDateOverride?: string
+): Pelanggan[] {
+  const todayStr =
+    todayDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(todayDateOverride)
+      ? todayDateOverride
+      : getTodayDate();
+  const manualIsolirToday = getManualIsolirOverridesForToday(ownerUid, todayStr);
+
+  return pelangganList.filter((c) => {
+    if (c.Status_Layanan !== 'Isolir') return false;
+    if (manualIsolirToday.has(c.ID_Pelanggan)) return false;
+    const janji = String(c.Janji_Bayar || '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(janji) && janji >= todayStr;
+  });
+}
+
+export async function autoRecoverJanjiBayarPelanggan(
+  ownerUid: string,
+  targets: Pelanggan[]
+): Promise<string[]> {
+  if (!ownerUid || targets.length === 0) return [];
+  const isOwner = auth.currentUser?.uid === ownerUid;
+  const allowedEmails = isOwner ? await getWorkspaceAllowedEmails(ownerUid) : null;
+  const updatedIds: string[] = [];
+
+  for (let i = 0; i < targets.length; i += 400) {
+    const chunk = targets.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const cust of chunk) {
+      const updates: Record<string, unknown> = {
+        statusLayanan: 'Aktif',
+        updatedAt: serverTimestamp(),
+      };
+      if (allowedEmails) {
+        updates.allowedEmails = allowedEmails;
+      }
+      batch.update(doc(db, 'workspaces', ownerUid, 'pelanggan', cust.ID_Pelanggan), updates);
+    }
+    try {
+      await batch.commit();
+      for (const cust of chunk) updatedIds.push(cust.ID_Pelanggan);
+    } catch (err) {
+      console.warn('[AutoJanjiRecover] Gagal memperbarui batch status aktif:', (err as Error).message);
+      break;
+    }
+  }
+
+  return updatedIds;
+}
+
 export async function savePelangganDoc(
   ownerUid: string,
   existingList: Pelanggan[],
@@ -1498,6 +1598,7 @@ export async function savePelangganDoc(
 
   try {
     if (isEdit) {
+      const prevCust = existingList.find((c) => c.ID_Pelanggan === id);
       const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (payload.Nama !== undefined) updates.nama = cleanUtf8Str(payload.Nama, 120) || 'Pelanggan';
       if (payload.Alamat !== undefined) updates.alamat = cleanUtf8Str(payload.Alamat, 300);
@@ -1514,10 +1615,24 @@ export async function savePelangganDoc(
           ? payload.Status_Layanan
           : 'Aktif';
       }
-      if (payload.Janji_Bayar !== undefined) updates.janjiBayar = cleanJanjiDate(payload.Janji_Bayar);
+      const nextJanji = payload.Janji_Bayar !== undefined ? cleanJanjiDate(payload.Janji_Bayar) : undefined;
+      if (nextJanji !== undefined) updates.janjiBayar = nextJanji;
       if (payload.Catatan_Janji_Bayar !== undefined) {
         updates.catatanJanjiBayar = cleanUtf8Str(payload.Catatan_Janji_Bayar, 200);
       }
+
+      const todayStr = getTodayDate();
+      const autoActivatedByJanji = Boolean(
+        nextJanji &&
+          nextJanji >= todayStr &&
+          prevCust?.Status_Layanan === 'Isolir' &&
+          (payload.Status_Layanan === undefined || payload.Status_Layanan === 'Isolir') &&
+          nextJanji !== (prevCust.Janji_Bayar || '')
+      );
+      if (autoActivatedByJanji) {
+        updates.statusLayanan = 'Aktif';
+      }
+
       if (payload.Maps_Url !== undefined || payload.Lat !== undefined || payload.Lng !== undefined) {
         const loc = resolvePelangganLocationFields(payload);
         updates.mapsUrl = loc.mapsUrl;
@@ -1528,10 +1643,15 @@ export async function savePelangganDoc(
         updates.allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
       }
       await updateDoc(ref, updates);
-      if (payload.Status_Layanan === 'Aktif') {
+      if (updates.statusLayanan === 'Aktif') {
         markManualActiveOverride(ownerUid, id);
-      } else if (payload.Status_Layanan === 'Isolir' || payload.Status_Layanan === 'Nonaktif') {
+        clearManualIsolirOverride(ownerUid, id);
+      } else if (updates.statusLayanan === 'Isolir') {
         clearManualActiveOverride(ownerUid, id);
+        markManualIsolirOverride(ownerUid, id);
+      } else if (updates.statusLayanan === 'Nonaktif') {
+        clearManualActiveOverride(ownerUid, id);
+        clearManualIsolirOverride(ownerUid, id);
       }
     } else {
       const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
@@ -1576,17 +1696,30 @@ export async function updatePelangganJanjiBayar(
   ownerUid: string,
   pelangganId: string,
   janjiBayar: string,
-  catatanJanjiBayar: string
+  catatanJanjiBayar: string,
+  currentStatus?: ServiceStatus
 ): Promise<void> {
   const cleanDate = cleanJanjiDate(janjiBayar);
   const cleanNote = cleanDate ? cleanStr(catatanJanjiBayar, 200) : '';
+  const todayStr = getTodayDate();
+  const isActiveJanji = Boolean(cleanDate && cleanDate >= todayStr);
   const path = `workspaces/${ownerUid}/pelanggan/${pelangganId}`;
   try {
-    await updateDoc(doc(db, 'workspaces', ownerUid, 'pelanggan', pelangganId), {
+    const updates: Record<string, unknown> = {
       janjiBayar: cleanDate,
       catatanJanjiBayar: cleanNote,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (isActiveJanji && currentStatus === 'Isolir') {
+      updates.statusLayanan = 'Aktif';
+    }
+    if (auth.currentUser?.uid === ownerUid) {
+      updates.allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    }
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'pelanggan', pelangganId), updates);
+    if (isActiveJanji) {
+      clearManualIsolirOverride(ownerUid, pelangganId);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }

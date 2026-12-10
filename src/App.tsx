@@ -24,9 +24,11 @@ import {
 import { auth, testConnection } from './firebase.ts';
 import {
   autoIsolateOverduePelanggan,
+  autoRecoverJanjiBayarPelanggan,
   checkWorkspaceHasStaff,
   ensureWorkspaceSeeded,
   findAutoIsolirTargets,
+  findJanjiBayarRecoveryTargets,
   listAccessibleWorkspaces,
   subscribeAbsensi,
   subscribePelanggan,
@@ -332,6 +334,8 @@ export default function App() {
   const [todayTick, setTodayTick] = useState(() => getTodayDate());
   const autoIsolirRunningRef = useRef(false);
   const autoIsolirLastSigRef = useRef('');
+  const janjiRecoverRunningRef = useRef(false);
+  const janjiRecoverLastSigRef = useRef('');
   const isolirSummaryNotifiedKeyRef = useRef('');
   const [autoIsolirAlert, setAutoIsolirAlert] = useState<{
     mode: 'auto-isolated' | 'due-today-summary';
@@ -973,6 +977,7 @@ export default function App() {
       setPelangganLoadedUid('');
       setPembayaranLoadedUid('');
       autoIsolirLastSigRef.current = '';
+      janjiRecoverLastSigRef.current = '';
       isolirSummaryNotifiedKeyRef.current = '';
       setAutoIsolirAlert(null);
       unsub1();
@@ -1030,6 +1035,29 @@ export default function App() {
         ? `${shown.join(', ')}, dan ${items.length - 4} lainnya`
         : shown.join(', ');
     };
+
+    const recoverTargets = findJanjiBayarRecoveryTargets(
+      pelangganList,
+      activeWorkspaceUid,
+      todayTick
+    );
+    if (recoverTargets.length > 0) {
+      const recoverSig = `${activeWorkspaceUid}:${todayTick}:${recoverTargets
+        .map((t) => t.ID_Pelanggan)
+        .sort()
+        .join(',')}`;
+      if (!janjiRecoverRunningRef.current && janjiRecoverLastSigRef.current !== recoverSig) {
+        janjiRecoverRunningRef.current = true;
+        janjiRecoverLastSigRef.current = recoverSig;
+        for (const t of recoverTargets) {
+          markCustomerVoiceHandled(t.ID_Pelanggan, 15_000);
+        }
+        void autoRecoverJanjiBayarPelanggan(activeWorkspaceUid, recoverTargets).finally(() => {
+          janjiRecoverRunningRef.current = false;
+        });
+      }
+      return;
+    }
 
     const targets = findAutoIsolirTargets(
       pelangganList,

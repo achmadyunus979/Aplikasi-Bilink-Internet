@@ -180,7 +180,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Catat Janji Bayar & Sesuaikan Template Pesan',
         detail:
-          'Bila pelanggan mengabari akan membayar di tanggal tertentu, klik ikon kalender jam (Janji Bayar) untuk mencatat tanggal & catatan. Selama tanggal Janji Bayar masih berlaku, status layanan tidak akan terisolir otomatis. Admin/Kasir juga bisa mengubah susunan kalimat pesan di tab Template WA.',
+          'Bila pelanggan mengabari akan membayar di tanggal tertentu, klik ikon kalender jam (Janji Bayar) untuk mencatat tanggal & catatan. Selama tanggal Janji Bayar masih berlaku, status layanan tidak akan terisolir otomatis (dan jika sebelumnya sudah Isolir, status otomatis kembali ke Aktif / Belum Bayar). Admin/Kasir juga bisa mengubah susunan kalimat pesan di tab Template WA.',
       },
     ],
     tips: [

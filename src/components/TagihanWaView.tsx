@@ -271,7 +271,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         ownerUid,
         janjiModalCustomer.ID_Pelanggan,
         clear ? '' : janjiDateInput,
-        clear ? '' : janjiNoteInput
+        clear ? '' : janjiNoteInput,
+        janjiModalCustomer.Status_Layanan
       );
       if (!clear && janjiDateInput && settings.AI_VOICE_ENABLED !== 'false') {
         const text = buildCustomerVoiceText('janji', {
