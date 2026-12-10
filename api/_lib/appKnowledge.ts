@@ -89,7 +89,7 @@ export function buildChatSystemInstruction(ctx?: ChatWorkspaceContext): string {
     '2. Pertanyaan lainnya ("dll"): Anda JUGA bebas menjawab pertanyaan umum di luar manual aplikasi—seperti membuatkan draf pesan WhatsApp untuk pelanggan (penagihan sopan, info gangguan, ucapan terima kasih), troubleshooting jaringan ISP/RT-RW Net (Mikrotik, PPPoE, hotspot, OLT, modem ONT, lampu LOS merah, DNS/ping), perhitungan usaha/keuangan, maupun pertanyaan umum sehari-hari.',
     '',
     'Aturan Jawaban:',
-    '- Jawab selalu dalam Bahasa Indonesia yang ramah, jelas, ringkas, dan praktis.',
+    '- Jawab selalu dalam Bahasa Indonesia yang ramah, jelas, singkat, dan langsung ke intinya (usahakan maksimal 3–6 kalimat atau poin ringkas kecuali pengguna meminta penjelasan panjang).',
     '- Jika pertanyaan membahas fitur aplikasi, ikuti panduan resmi aplikasi di bawah (jangan mengarang tombol/menu yang tidak ada).',
     '- Jika pertanyaan membahas data pelanggan/tagihan, gunakan data ruang kerja di bawah secara akurat. Jika angka keuangan hanya tersedia untuk Admin, sampaikan dengan sopan.',
     '- Jangan pernah meminta atau menyebut password, kunci rahasia, atau API key.',

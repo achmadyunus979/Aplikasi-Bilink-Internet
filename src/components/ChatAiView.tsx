@@ -9,7 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { apiFetch } from '../utils/api.ts';
+import { apiFetchRaw } from '../utils/api.ts';
 import {
   getAiVoiceStatus,
   speakAiText,
@@ -262,28 +262,103 @@ export const ChatAiView: React.FC<ChatAiViewProps> = ({
     }
 
     try {
-      const apiHistory = messages.slice(-10).map((m) => ({
+      const apiHistory = messages.slice(-6).map((m) => ({
         role: m.role,
         text: m.text,
       }));
-      const res = await apiFetch<{ reply: string; model?: string }>('/api/ai/chat', {
+      const res = await apiFetchRaw('/api/ai/chat', {
         method: 'POST',
         body: JSON.stringify({
           message: text,
           history: apiHistory,
           context: workspaceContext,
+          stream: true,
         }),
       });
 
-      const botMsg: ChatMessage = {
-        id: `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role: 'model',
-        text: res.reply,
-        timestamp: formatTimeNow(),
-        source: 'gemini',
-      };
-      setMessages((prev) => [...prev, botMsg]);
-      setGeminiReady(true);
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errPayload.error || `HTTP ${res.status}`);
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/event-stream') && res.body) {
+        const botId = `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const botTimestamp = formatTimeNow();
+        let accumulated = '';
+        let createdBubble = false;
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const events = buffer.split('\n\n');
+          buffer = events.pop() || '';
+
+          for (const evt of events) {
+            for (const line of evt.split('\n')) {
+              if (!line.startsWith('data:')) continue;
+              const rawJson = line.slice(5).trim();
+              if (!rawJson) continue;
+              let payload: { chunk?: string; error?: string; done?: boolean } | null = null;
+              try {
+                payload = JSON.parse(rawJson) as { chunk?: string; error?: string; done?: boolean };
+              } catch {
+                continue;
+              }
+              if (payload.error) {
+                throw new Error(payload.error);
+              }
+              if (payload.chunk) {
+                accumulated += payload.chunk;
+                if (!createdBubble) {
+                  createdBubble = true;
+                  setSending(false);
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: botId,
+                      role: 'model',
+                      text: accumulated,
+                      timestamp: botTimestamp,
+                      source: 'gemini',
+                    },
+                  ]);
+                } else {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === botId ? { ...m, text: accumulated } : m))
+                  );
+                }
+              }
+            }
+          }
+        }
+
+        if (!createdBubble || !accumulated.trim()) {
+          throw new Error('Gemini AI tidak mengembalikan jawaban.');
+        }
+        setGeminiReady(true);
+      } else {
+        const data = (await res.json().catch(() => ({}))) as { reply?: string };
+        const replyText = (data.reply || '').trim();
+        if (!replyText) {
+          throw new Error('Gemini AI tidak mengembalikan jawaban.');
+        }
+        const botMsg: ChatMessage = {
+          id: `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'model',
+          text: replyText,
+          timestamp: formatTimeNow(),
+          source: 'gemini',
+        };
+        setMessages((prev) => [...prev, botMsg]);
+        setGeminiReady(true);
+      }
     } catch (err) {
       const errMsg = (err as Error)?.message || 'Koneksi Gemini AI gagal.';
       const localAnswer = findLocalGuideAnswer(text, workspaceContext);

@@ -10,7 +10,7 @@ export function getAuthToken(): string | null {
   return memoryToken;
 }
 
-export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+export async function apiFetchRaw(url: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
@@ -27,11 +27,15 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     }
   }
 
-  const res = await fetch(url, {
+  return fetch(url, {
     ...options,
     headers,
     credentials: 'include',
   });
+}
+
+export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const res = await apiFetchRaw(url, options);
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

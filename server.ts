@@ -1617,6 +1617,7 @@ app.post('/api/ai/chat', requireAiAuth, async (req: AuthenticatedRequest, res: R
     message?: string;
     history?: Array<{ role?: string; text?: string }>;
     context?: ChatWorkspaceContext;
+    stream?: boolean;
   };
   const message = String(body.message || '').trim().slice(0, 1500);
   if (!message) {
@@ -1626,8 +1627,8 @@ app.post('/api/ai/chat', requireAiAuth, async (req: AuthenticatedRequest, res: R
 
   const rawHistory = Array.isArray(body.history) ? body.history : [];
   const contents: Content[] = [];
-  for (const item of rawHistory.slice(-10)) {
-    const text = String(item?.text || '').trim().slice(0, 1500);
+  for (const item of rawHistory.slice(-6)) {
+    const text = String(item?.text || '').trim().slice(0, 1200);
     if (!text) continue;
     const role: 'user' | 'model' = item?.role === 'model' ? 'model' : 'user';
     contents.push({ role, parts: [{ text }] });
@@ -1635,17 +1636,67 @@ app.post('/api/ai/chat', requireAiAuth, async (req: AuthenticatedRequest, res: R
   contents.push({ role: 'user', parts: [{ text: message }] });
 
   const systemInstruction = buildChatSystemInstruction(body.context);
+  const wantsStream = Boolean(body.stream);
+
+  if (wantsStream) {
+    try {
+      const streamResp = await withGeminiRetry(
+        () =>
+          ai.models.generateContentStream({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+        2
+      );
+
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+
+      let emitted = false;
+      for await (const chunk of streamResp) {
+        const text = chunk.text || '';
+        if (!text) continue;
+        emitted = true;
+        res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
+      }
+
+      if (!emitted) {
+        res.write(`data: ${JSON.stringify({ error: 'Gemini AI tidak mengembalikan jawaban.' })}\n\n`);
+      } else {
+        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      }
+      res.end();
+      return;
+    } catch (err) {
+      const classified = classifyGeminiError(err, 'Gagal memproses chat Gemini AI.');
+      if (!res.headersSent) {
+        res.status(classified.status).json({ error: classified.message });
+      } else {
+        res.write(`data: ${JSON.stringify({ error: classified.message })}\n\n`);
+        res.end();
+      }
+      return;
+    }
+  }
 
   try {
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
+    const response = await withGeminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        }),
+      2
     );
 
     const reply = (response.text || '').trim();
