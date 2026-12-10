@@ -4,9 +4,8 @@ import type { NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db, hashPassword, initSchemaAndSeed, normalizeWa, verifyPassword } from './src/server/db.ts';
-import { buildChatSystemInstruction, type ChatWorkspaceContext } from './api/_lib/appKnowledge.ts';
 import { resolveGoogleMapsShortUrl, validateGoogleMapsUrl } from './api/_lib/mapsResolve.ts';
 
 initSchemaAndSeed();
@@ -1600,117 +1599,6 @@ Akhiri dengan satu saran tindakan singkat dan jangan gunakan simbol markdown ata
     });
   } catch (err) {
     const classified = classifyGeminiError(err, 'Gagal menjalankan briefing AI.');
-    res.status(classified.status).json({ error: classified.message });
-  }
-});
-
-app.post('/api/ai/chat', requireAiAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const ai = getAiClient();
-  if (!ai) {
-    res.status(503).json({
-      error: 'GEMINI_API_KEY belum dikonfigurasi di Settings > Secrets.',
-    });
-    return;
-  }
-
-  const body = (req.body || {}) as {
-    message?: string;
-    history?: Array<{ role?: string; text?: string }>;
-    context?: ChatWorkspaceContext;
-    stream?: boolean;
-  };
-  const message = String(body.message || '').trim().slice(0, 1500);
-  if (!message) {
-    res.status(400).json({ error: 'Pesan pertanyaan tidak boleh kosong.' });
-    return;
-  }
-
-  const rawHistory = Array.isArray(body.history) ? body.history : [];
-  const contents: Content[] = [];
-  for (const item of rawHistory.slice(-6)) {
-    const text = String(item?.text || '').trim().slice(0, 1200);
-    if (!text) continue;
-    const role: 'user' | 'model' = item?.role === 'model' ? 'model' : 'user';
-    contents.push({ role, parts: [{ text }] });
-  }
-  contents.push({ role: 'user', parts: [{ text: message }] });
-
-  const systemInstruction = buildChatSystemInstruction(body.context);
-  const wantsStream = Boolean(body.stream);
-
-  if (wantsStream) {
-    try {
-      const streamResp = await withGeminiRetry(
-        () =>
-          ai.models.generateContentStream({
-            model: 'gemini-4-hydrogen',
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          }),
-        2
-      );
-
-      res.status(200);
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-
-      let emitted = false;
-      for await (const chunk of streamResp) {
-        const text = chunk.text || '';
-        if (!text) continue;
-        emitted = true;
-        res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
-      }
-
-      if (!emitted) {
-        res.write(`data: ${JSON.stringify({ error: 'Gemini AI tidak mengembalikan jawaban.' })}\n\n`);
-      } else {
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      }
-      res.end();
-      return;
-    } catch (err) {
-      const classified = classifyGeminiError(err, 'Gagal memproses chat Gemini AI.');
-      if (!res.headersSent) {
-        res.status(classified.status).json({ error: classified.message });
-      } else {
-        res.write(`data: ${JSON.stringify({ error: classified.message })}\n\n`);
-        res.end();
-      }
-      return;
-    }
-  }
-
-  try {
-    const response = await withGeminiRetry(
-      () =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        }),
-      2
-    );
-
-    const reply = (response.text || '').trim();
-    if (!reply) {
-      res.status(502).json({ error: 'Gemini AI tidak mengembalikan jawaban.' });
-      return;
-    }
-
-    res.json({
-      reply,
-      model: 'gemini-4-hydrogen',
-    });
-  } catch (err) {
-    const classified = classifyGeminiError(err, 'Gagal memproses chat Gemini AI.');
     res.status(classified.status).json({ error: classified.message });
   }
 });
