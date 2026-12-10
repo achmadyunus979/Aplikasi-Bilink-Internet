@@ -81,7 +81,11 @@ import { PengaturanView } from './components/PengaturanView.tsx';
 import { PetugasView } from './components/PetugasView.tsx';
 import { ResetView } from './components/ResetView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import {
+  OfflineIndicator,
+  OnlineRequiredGate,
+  useNetworkAccess,
+} from './components/OfflineIndicator.tsx';
 import type {
   AbsensiRecord,
   Pelanggan,
@@ -351,6 +355,7 @@ export default function App() {
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
   const [publicLocation, setPublicLocation] = useState(getInitialLocationRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
+  const network = useNetworkAccess();
   const settingsRef = useRef<Partial<SettingsMap>>(settings);
   const isAuthenticatedRef = useRef(false);
   useEffect(() => {
@@ -360,13 +365,18 @@ export default function App() {
 
   useEffect(() => {
     const authed = Boolean(firebaseUser && user);
-    isAuthenticatedRef.current = authed;
+    isAuthenticatedRef.current = authed && network.status === 'online';
+    if (network.status !== 'online') {
+      stopAiAudio();
+      stopBackgroundRuntime();
+      return;
+    }
     if (authed && settings.AI_VOICE_ENABLED !== 'false') {
       startBackgroundRuntime(settings.NAMA_ISP);
     } else {
       stopBackgroundRuntime();
     }
-  }, [firebaseUser, user, settings.AI_VOICE_ENABLED, settings.NAMA_ISP]);
+  }, [firebaseUser, user, settings.AI_VOICE_ENABLED, settings.NAMA_ISP, network.status]);
 
   useEffect(() => {
     const handleFirstInteraction = () => {
@@ -402,8 +412,10 @@ export default function App() {
   }, [logoutMenuOpen]);
 
   useEffect(() => {
-    void testConnection();
-  }, []);
+    if (network.status === 'online') {
+      void testConnection();
+    }
+  }, [network.status]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -1204,6 +1216,17 @@ export default function App() {
       setActiveNav('dashboard');
     }
   }, [user, navItems, activeNav]);
+
+  if (network.status !== 'online') {
+    return (
+      <OnlineRequiredGate
+        status={network.status}
+        retrying={network.retrying}
+        lastError={network.lastError}
+        onRetry={network.retryNow}
+      />
+    );
+  }
 
   // Public Customer Location & Route (/l/<code> or ?loc=<code>) view accessible without authentication
   if (publicLocation.active && publicLocation.locationId) {
