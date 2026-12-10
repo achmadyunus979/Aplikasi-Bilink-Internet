@@ -163,9 +163,17 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     }
   }, [banks]);
 
+  const customerByIdMap = useMemo(() => {
+    const map = new Map<string, Pelanggan>();
+    for (const c of customers) {
+      map.set(c.ID_Pelanggan, c);
+    }
+    return map;
+  }, [customers]);
+
   const selectedCustomer = useMemo(
-    () => customers.find((c) => c.ID_Pelanggan === selectedId) || null,
-    [customers, selectedId]
+    () => customerByIdMap.get(selectedId) || null,
+    [customerByIdMap, selectedId]
   );
 
   const leftCounts = useMemo(() => {
@@ -243,6 +251,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     return unpaidCustomersForBulan.filter(
       (c) =>
         c.Nama.toLowerCase().includes(q) ||
+        (c.Alamat || '').toLowerCase().includes(q) ||
         c.ID_Pelanggan.toLowerCase().includes(q) ||
         c.Paket_Internet.toLowerCase().includes(q)
     );
@@ -251,13 +260,16 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const filteredTransactions = useMemo(() => {
     const q = trxSearch.trim().toLowerCase();
     if (!q) return transactions;
-    return transactions.filter(
-      (t) =>
+    return transactions.filter((t) => {
+      const custAlamat = customerByIdMap.get(t.ID_Pelanggan)?.Alamat || '';
+      return (
         t.ID_Transaksi.toLowerCase().includes(q) ||
         t.Nama_Pelanggan.toLowerCase().includes(q) ||
+        custAlamat.toLowerCase().includes(q) ||
         t.ID_Pelanggan.toLowerCase().includes(q)
-    );
-  }, [transactions, trxSearch]);
+      );
+    });
+  }, [transactions, trxSearch, customerByIdMap]);
 
   const currentRealMonth = getCurrentMonth();
 
@@ -996,13 +1008,13 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
               ))}
             </div>
 
-            <div className="relative w-full sm:w-56">
+            <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={trxSearch}
                 onChange={(e) => setTrxSearch(e.target.value)}
-                placeholder="Cari pelanggan atau TRX..."
+                placeholder="Cari nama, alamat, ID, atau TRX..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-lg border app-surface-muted text-xs"
               />
             </div>
@@ -1041,7 +1053,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                       <tr key={cust.ID_Pelanggan} className="hover:bg-[var(--bg-surface-muted)]/60">
                         <td className="py-2.5 pr-3">
                           <div className="font-semibold">{cust.Nama}</div>
-                          <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                          {cust.Alamat && (
+                            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                              {cust.Alamat}
+                            </div>
+                          )}
+                          <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
                             {cust.ID_Pelanggan}
                           </div>
                         </td>
@@ -1115,7 +1132,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                         </td>
                       </tr>
                     )}
-                    {filteredTransactions.map((trx) => (
+                    {filteredTransactions.map((trx) => {
+                      const custAlamat = customerByIdMap.get(trx.ID_Pelanggan)?.Alamat;
+                      return (
                       <tr key={trx.ID_Transaksi} className="hover:bg-[var(--bg-surface-muted)]/60">
                         <td className="py-3 pr-3 font-mono whitespace-nowrap">
                           <div className="font-semibold">{trx.ID_Transaksi}</div>
@@ -1123,7 +1142,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                         </td>
                         <td className="py-3 px-3">
                           <div className="font-semibold">{trx.Nama_Pelanggan}</div>
-                          <div className="text-[11px] text-[var(--text-muted)]">
+                          {custAlamat && (
+                            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                              {custAlamat}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                             {trx.ID_Pelanggan} · {trx.Petugas_Penerima}
                           </div>
                         </td>
@@ -1196,7 +1220,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -144,11 +144,12 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Perbarui Status Aktif, Isolir, atau Nonaktif',
         detail:
-          'Gunakan tombol edit pada baris pelanggan untuk mengubah status koneksi menjadi Aktif, Isolir, atau Nonaktif sesuai kondisi di lapangan.',
+          'Pelanggan berstatus Aktif yang melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir, lalu otomatis kembali Aktif setelah pembayaran dicatat. Anda juga dapat mengubah status secara manual lewat tombol edit pada baris pelanggan.',
       },
     ],
     tips: [
       'Pastikan kolom Alamat diisi cukup jelas karena di menu Tagihan WA dan Pembayaran, pencarian kini bisa menggunakan nama maupun alamat.',
+      'Jika ingin menangguhkan isolir otomatis bagi pelanggan yang meminta kelonggaran waktu, catat tanggal Janji Bayar di menu Tagihan WA atau Pelanggan.',
     ],
   },
   {
@@ -179,7 +180,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Catat Janji Bayar & Sesuaikan Template Pesan',
         detail:
-          'Bila pelanggan mengabari akan membayar di tanggal tertentu, klik ikon kalender jam (Janji Bayar) untuk mencatat tanggal & catatan. Admin/Kasir juga bisa mengubah susunan kalimat pesan di tab Template WA.',
+          'Bila pelanggan mengabari akan membayar di tanggal tertentu, klik ikon kalender jam (Janji Bayar) untuk mencatat tanggal & catatan. Selama tanggal Janji Bayar masih berlaku, status layanan tidak akan terisolir otomatis. Admin/Kasir juga bisa mengubah susunan kalimat pesan di tab Template WA.',
       },
     ],
     tips: [

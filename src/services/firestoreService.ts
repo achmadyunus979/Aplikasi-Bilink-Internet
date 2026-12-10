@@ -1359,6 +1359,125 @@ function resolvePelangganLocationFields(payload: {
   return { mapsUrl: cleanUtf8Str(mapsUrl, 500), lat, lng };
 }
 
+const MANUAL_ACTIVE_OVERRIDE_PREFIX = 'netbill_manual_active_';
+
+function readManualActiveOverrideMap(ownerUid: string, todayStr: string): Record<string, string> {
+  if (typeof window === 'undefined' || !ownerUid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${MANUAL_ACTIVE_OVERRIDE_PREFIX}${ownerUid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const cleaned: Record<string, string> = {};
+    for (const [id, date] of Object.entries(parsed || {})) {
+      if (date === todayStr) cleaned[id] = date;
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+export function getManualActiveOverridesForToday(ownerUid: string, todayStr = getTodayDate()): Set<string> {
+  return new Set(Object.keys(readManualActiveOverrideMap(ownerUid, todayStr)));
+}
+
+export function markManualActiveOverride(ownerUid: string, customerId: string, todayStr = getTodayDate()): void {
+  if (typeof window === 'undefined' || !ownerUid || !customerId) return;
+  try {
+    const map = readManualActiveOverrideMap(ownerUid, todayStr);
+    map[customerId] = todayStr;
+    window.localStorage.setItem(`${MANUAL_ACTIVE_OVERRIDE_PREFIX}${ownerUid}`, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearManualActiveOverride(ownerUid: string, customerId: string): void {
+  if (typeof window === 'undefined' || !ownerUid || !customerId) return;
+  try {
+    const todayStr = getTodayDate();
+    const map = readManualActiveOverrideMap(ownerUid, todayStr);
+    if (customerId in map) {
+      delete map[customerId];
+      window.localStorage.setItem(`${MANUAL_ACTIVE_OVERRIDE_PREFIX}${ownerUid}`, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function findAutoIsolirTargets(
+  pelangganList: Pelanggan[],
+  pembayaranList: Pembayaran[],
+  ownerUid: string,
+  todayDateOverride?: string
+): Pelanggan[] {
+  const todayStr =
+    todayDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(todayDateOverride)
+      ? todayDateOverride
+      : getTodayDate();
+  const currentMonth = todayStr.slice(0, 7);
+  const todayDay = Number(todayStr.slice(8, 10)) || 1;
+
+  const paidCurrentMonthIds = new Set<string>();
+  for (const p of pembayaranList) {
+    if (p.Bulan_Tagihan === currentMonth) {
+      paidCurrentMonthIds.add(p.ID_Pelanggan);
+    }
+  }
+
+  const manualActiveToday = getManualActiveOverridesForToday(ownerUid, todayStr);
+
+  return pelangganList.filter((c) => {
+    if (c.Status_Layanan !== 'Aktif') return false;
+    if (paidCurrentMonthIds.has(c.ID_Pelanggan)) return false;
+    if (manualActiveToday.has(c.ID_Pelanggan)) return false;
+
+    const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
+    if (todayDay <= dueDay) return false;
+
+    const janji = String(c.Janji_Bayar || '').trim();
+    const hasActiveJanji = /^\d{4}-\d{2}-\d{2}$/.test(janji) && janji >= todayStr;
+    if (hasActiveJanji) return false;
+
+    return true;
+  });
+}
+
+export async function autoIsolateOverduePelanggan(
+  ownerUid: string,
+  targets: Pelanggan[]
+): Promise<string[]> {
+  if (!ownerUid || targets.length === 0) return [];
+  const isOwner = auth.currentUser?.uid === ownerUid;
+  const allowedEmails = isOwner ? await getWorkspaceAllowedEmails(ownerUid) : null;
+  const updatedIds: string[] = [];
+
+  for (let i = 0; i < targets.length; i += 400) {
+    const chunk = targets.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const cust of chunk) {
+      const updates: Record<string, unknown> = {
+        statusLayanan: 'Isolir',
+        updatedAt: serverTimestamp(),
+      };
+      if (allowedEmails) {
+        updates.allowedEmails = allowedEmails;
+      }
+      batch.update(doc(db, 'workspaces', ownerUid, 'pelanggan', cust.ID_Pelanggan), updates);
+    }
+    try {
+      await batch.commit();
+      for (const cust of chunk) updatedIds.push(cust.ID_Pelanggan);
+    } catch (err) {
+      console.warn('[AutoIsolir] Gagal memperbarui batch status isolir:', (err as Error).message);
+      break;
+    }
+  }
+
+  return updatedIds;
+}
+
 export async function savePelangganDoc(
   ownerUid: string,
   existingList: Pelanggan[],
@@ -1409,11 +1528,19 @@ export async function savePelangganDoc(
         updates.allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
       }
       await updateDoc(ref, updates);
+      if (payload.Status_Layanan === 'Aktif') {
+        markManualActiveOverride(ownerUid, id);
+      } else if (payload.Status_Layanan === 'Isolir' || payload.Status_Layanan === 'Nonaktif') {
+        clearManualActiveOverride(ownerUid, id);
+      }
     } else {
       const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
       const janjiBayar = payload.Janji_Bayar ? cleanJanjiDate(payload.Janji_Bayar) : '';
       const catatanJanjiBayar = cleanUtf8Str(payload.Catatan_Janji_Bayar || '', 200);
       const loc = resolvePelangganLocationFields(payload);
+      const createdStatus: ServiceStatus = ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
+        ? (payload.Status_Layanan as ServiceStatus)
+        : 'Aktif';
       await setDoc(ref, {
         idPelanggan: id,
         nama: cleanUtf8Str(payload.Nama, 120) || 'Pelanggan',
@@ -1422,9 +1549,7 @@ export async function savePelangganDoc(
         paketInternet: cleanUtf8Str(payload.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
         hargaLangganan: Math.max(0, Number(payload.Harga_Langganan) || 0),
         tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10))),
-        statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
-          ? payload.Status_Layanan
-          : 'Aktif',
+        statusLayanan: createdStatus,
         janjiBayar,
         catatanJanjiBayar,
         mapsUrl: loc.mapsUrl,
@@ -1435,6 +1560,9 @@ export async function savePelangganDoc(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (createdStatus === 'Aktif') {
+        markManualActiveOverride(ownerUid, id);
+      }
     }
   } catch (err) {
     if (err instanceof Error && err.message.includes('Format tanggal janji bayar')) {

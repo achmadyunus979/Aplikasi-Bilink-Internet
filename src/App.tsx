@@ -22,8 +22,10 @@ import {
 } from 'lucide-react';
 import { auth, testConnection } from './firebase.ts';
 import {
+  autoIsolateOverduePelanggan,
   checkWorkspaceHasStaff,
   ensureWorkspaceSeeded,
+  findAutoIsolirTargets,
   listAccessibleWorkspaces,
   subscribeAbsensi,
   subscribePelanggan,
@@ -322,6 +324,11 @@ export default function App() {
 
   const [pelangganList, setPelangganList] = useState<Pelanggan[]>([]);
   const [pembayaranList, setPembayaranList] = useState<Pembayaran[]>([]);
+  const [pelangganLoadedUid, setPelangganLoadedUid] = useState('');
+  const [pembayaranLoadedUid, setPembayaranLoadedUid] = useState('');
+  const [todayTick, setTodayTick] = useState(() => getTodayDate());
+  const autoIsolirRunningRef = useRef(false);
+  const autoIsolirLastSigRef = useRef('');
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
   const [absensiList, setAbsensiList] = useState<AbsensiRecord[]>([]);
   const [absensiSyncError, setAbsensiSyncError] = useState('');
@@ -610,6 +617,7 @@ export default function App() {
         pelangganInitialized = true;
         prevPelangganMap = new Map(nextList.map((item) => [item.ID_Pelanggan, item]));
         setPelangganList(nextList);
+        setPelangganLoadedUid(uid);
         return;
       }
 
@@ -714,6 +722,7 @@ export default function App() {
         pembayaranInitialized = true;
         prevPembayaranIds = new Set(nextList.map((item) => item.ID_Transaksi));
         setPembayaranList(nextList);
+        setPembayaranLoadedUid(uid);
         return;
       }
 
@@ -949,6 +958,8 @@ export default function App() {
     );
 
     return () => {
+      setPelangganLoadedUid('');
+      setPembayaranLoadedUid('');
       unsub1();
       unsub2();
       unsub3();
@@ -957,6 +968,71 @@ export default function App() {
       unsub6();
     };
   }, [firebaseUser?.uid, user?.ID_User, activeWorkspaceUid]);
+
+  // Keep today's date fresh across midnight or tab reactivation
+  useEffect(() => {
+    const syncDate = () => {
+      const next = getTodayDate();
+      setTodayTick((prev) => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncDate, 60_000);
+    window.addEventListener('focus', syncDate);
+    document.addEventListener('visibilitychange', syncDate);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDate);
+      document.removeEventListener('visibilitychange', syncDate);
+    };
+  }, []);
+
+  // Auto-isolate Aktif customers past due date if unpaid and without an active Janji Bayar
+  useEffect(() => {
+    if (
+      !firebaseUser ||
+      !user ||
+      !activeWorkspaceUid ||
+      network.status !== 'online' ||
+      pelangganLoadedUid !== activeWorkspaceUid ||
+      pembayaranLoadedUid !== activeWorkspaceUid
+    ) {
+      return;
+    }
+
+    const targets = findAutoIsolirTargets(
+      pelangganList,
+      pembayaranList,
+      activeWorkspaceUid,
+      todayTick
+    );
+    if (targets.length === 0) return;
+
+    const sig = `${activeWorkspaceUid}:${todayTick}:${targets
+      .map((t) => t.ID_Pelanggan)
+      .sort()
+      .join(',')}`;
+    if (autoIsolirRunningRef.current || autoIsolirLastSigRef.current === sig) return;
+
+    autoIsolirRunningRef.current = true;
+    autoIsolirLastSigRef.current = sig;
+
+    for (const t of targets) {
+      markCustomerVoiceHandled(t.ID_Pelanggan, 15_000);
+    }
+
+    void autoIsolateOverduePelanggan(activeWorkspaceUid, targets).finally(() => {
+      autoIsolirRunningRef.current = false;
+    });
+  }, [
+    firebaseUser,
+    user,
+    activeWorkspaceUid,
+    network.status,
+    pelangganLoadedUid,
+    pembayaranLoadedUid,
+    pelangganList,
+    pembayaranList,
+    todayTick,
+  ]);
 
   // Persist active navigation and period per Google account so refresh stays in place
   useEffect(() => {
