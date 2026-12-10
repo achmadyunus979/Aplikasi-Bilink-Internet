@@ -144,7 +144,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Perbarui Status Aktif, Isolir, atau Nonaktif',
         detail:
-          'Pelanggan berstatus Aktif yang melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir, lalu otomatis kembali Aktif setelah pembayaran dicatat. Anda juga dapat mengubah status secara manual lewat tombol edit pada baris pelanggan.',
+          'Pelanggan berstatus Aktif yang sudah memasuki atau melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir tepat di tanggal tersebut, lalu otomatis kembali Aktif setelah pembayaran dicatat. Anda juga dapat mengubah status secara manual lewat tombol edit pada baris pelanggan.',
       },
     ],
     tips: [

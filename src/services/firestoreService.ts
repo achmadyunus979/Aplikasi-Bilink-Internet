@@ -1434,7 +1434,7 @@ export function findAutoIsolirTargets(
     if (manualActiveToday.has(c.ID_Pelanggan)) return false;
 
     const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
-    if (todayDay <= dueDay) return false;
+    if (todayDay < dueDay) return false;
 
     const janji = String(c.Janji_Bayar || '').trim();
     const hasActiveJanji = /^\d{4}-\d{2}-\d{2}$/.test(janji) && janji >= todayStr;
