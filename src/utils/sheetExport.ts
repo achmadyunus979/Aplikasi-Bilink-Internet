@@ -120,9 +120,33 @@ export function exportPelangganTemplate(): void {
       Harga_Langganan: 150000,
       Tanggal_Jatuh_Tempo: 10,
       Status_Layanan: 'Aktif',
+      Janji_Bayar: '2026-12-20',
+      Catatan_Janji_Bayar: 'Opsional: format YYYY-MM-DD jika ada janji bayar',
+      Maps_Url: 'https://www.google.com/maps?q=-6.208800,106.845600',
+      Lat: -6.2088,
+      Lng: 106.8456,
     },
   ];
-  exportSingleTable(sample as unknown as Array<Record<string, unknown>>, 'Template_Pelanggan', 'xlsx');
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(sample as unknown as Array<Record<string, unknown>>);
+  ws['!cols'] = [
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 28 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 44 },
+    { wch: 48 },
+    { wch: 12 },
+    { wch: 12 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Template_Pelanggan');
+  const stamp = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, `Template_Pelanggan_${stamp}.xlsx`);
 }
 
 export function exportLaporanRekapExcel(

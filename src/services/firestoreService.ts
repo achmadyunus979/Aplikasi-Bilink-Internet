@@ -1339,8 +1339,10 @@ function resolvePelangganLocationFields(payload: {
   Lat?: unknown;
   Lng?: unknown;
 }): { mapsUrl: string; lat: number | null; lng: number | null } {
-  const rawLat = typeof payload.Lat === 'number' ? payload.Lat : Number(payload.Lat);
-  const rawLng = typeof payload.Lng === 'number' ? payload.Lng : Number(payload.Lng);
+  const parseCoordNum = (val: unknown) =>
+    val === '' || val === null || val === undefined ? NaN : typeof val === 'number' ? val : Number(val);
+  const rawLat = parseCoordNum(payload.Lat);
+  const rawLng = parseCoordNum(payload.Lng);
   let lat: number | null = isValidCoordPair(rawLat, rawLng) ? Number(rawLat.toFixed(6)) : null;
   let lng: number | null = isValidCoordPair(rawLat, rawLng) ? Number(rawLng.toFixed(6)) : null;
 
@@ -2913,8 +2915,19 @@ export async function importAllSheetsToFirestore(
         seenCustIds.add(id);
 
         const ref = doc(db, 'workspaces', ownerUid, 'pelanggan', id);
-        const rawJanji = cleanStr(row.Janji_Bayar || '', 10);
-        const janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
+        const rawJanjiVal = row.Janji_Bayar;
+        let janjiBayar = '';
+        if (typeof rawJanjiVal === 'number' && Number.isFinite(rawJanjiVal) && rawJanjiVal > 20000 && rawJanjiVal < 100000) {
+          const d = new Date(Math.round((rawJanjiVal - 25569) * 86400 * 1000));
+          if (!Number.isNaN(d.getTime())) {
+            janjiBayar = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+              d.getUTCDate()
+            ).padStart(2, '0')}`;
+          }
+        } else {
+          const rawJanji = cleanStr(rawJanjiVal || '', 10);
+          janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
+        }
         const catatanJanjiBayar = janjiBayar ? cleanUtf8Str(row.Catatan_Janji_Bayar || '', 200) : '';
         const loc = resolvePelangganLocationFields({
           Maps_Url: (row as Record<string, unknown>).Maps_Url,
