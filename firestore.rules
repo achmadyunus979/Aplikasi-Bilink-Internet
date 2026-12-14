@@ -82,6 +82,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWorkspacePrivate(data, ownerUid, docId) {
+      return data.keys().hasAll(['docId', 'ownerUid', 'sharePasscodeCipher', 'updatedAt'])
+        && data.keys().hasOnly(['docId', 'ownerUid', 'sharePasscodeCipher', 'updatedAt'])
+        && data.docId is string && data.docId == docId && data.docId.size() >= 1 && data.docId.size() <= 64 && data.docId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && data.sharePasscodeCipher is string && data.sharePasscodeCipher.size() <= 512
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStaffUser(data, ownerUid, staffId) {
       return data.keys().hasAll(['idUser', 'username', 'passwordHash', 'namaLengkap', 'role', 'status', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['idUser', 'username', 'passwordHash', 'passwordCipher', 'namaLengkap', 'role', 'status', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
@@ -259,6 +268,27 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['namaIsp', 'ownerEmail', 'allowedEmails', 'sharePasscodeHash', 'updatedAt']);
       allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(ownerUid) && isValidId(docId) && isWorkspaceOwner(ownerUid) && workspaceExists(ownerUid);
+        allow list: if false;
+        allow create: if isValidId(ownerUid)
+          && isValidId(docId)
+          && isWorkspaceOwner(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidWorkspacePrivate(incoming(), ownerUid, docId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(ownerUid)
+          && isValidId(docId)
+          && isWorkspaceOwner(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidWorkspacePrivate(incoming(), ownerUid, docId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().docId == existing().docId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sharePasscodeCipher', 'updatedAt']);
+        allow delete: if isValidId(ownerUid) && isValidId(docId) && isWorkspaceOwner(ownerUid) && workspaceExists(ownerUid);
+      }
 
       match /staff/{staffId} {
         allow get: if isValidId(ownerUid) && isValidId(staffId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);

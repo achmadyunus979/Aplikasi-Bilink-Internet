@@ -738,6 +738,20 @@ export async function updateWorkspaceAllowedEmails(
   }
 }
 
+export async function getWorkspaceSharePasscodePlain(ownerUid: string): Promise<string> {
+  if (!ownerUid || auth.currentUser?.uid !== ownerUid) return '';
+  const ref = doc(db, 'workspaces', ownerUid, 'private', 'sharePasscode');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return '';
+    const cipher = String(snap.data().sharePasscodeCipher || '').trim();
+    if (!cipher) return '';
+    return await decryptStaffPassword(ownerUid, cipher);
+  } catch {
+    return '';
+  }
+}
+
 export async function updateWorkspaceSharePasscode(
   ownerUid: string,
   rawPasscode: string
@@ -753,6 +767,23 @@ export async function updateWorkspaceSharePasscode(
       sharePasscodeHash: nextHash,
       updatedAt: serverTimestamp(),
     });
+    if (auth.currentUser?.uid === ownerUid) {
+      const privateRef = doc(db, 'workspaces', ownerUid, 'private', 'sharePasscode');
+      try {
+        const cipher = trimmed.length > 0 ? await encryptStaffPassword(ownerUid, trimmed) : '';
+        await setDoc(privateRef, {
+          docId: 'sharePasscode',
+          ownerUid,
+          sharePasscodeCipher: cipher,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (privErr) {
+        console.warn(
+          'Lewati penyimpanan cipher sandi berbagi ke subkoleksi private:',
+          (privErr as Error).message
+        );
+      }
+    }
     return nextHash.length > 0;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);

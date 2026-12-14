@@ -23,9 +23,12 @@ import {
   RotateCcw,
   FileSpreadsheet,
   Database,
+  Copy,
+  Edit3,
 } from 'lucide-react';
 import {
   exportFullWorkspaceBackupDoc,
+  getWorkspaceSharePasscodePlain,
   importAllSheetsToFirestore,
   updatePengaturanDocs,
   updateWorkspaceAllowedEmails,
@@ -157,6 +160,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   const [sharePasscodeInput, setSharePasscodeInput] = useState('');
   const [showSharePasscodeInput, setShowSharePasscodeInput] = useState(false);
   const [sharePasscodeSaving, setSharePasscodeSaving] = useState(false);
+  const [currentSharePasscode, setCurrentSharePasscode] = useState('');
+  const [loadingCurrentSharePasscode, setLoadingCurrentSharePasscode] = useState(false);
+  const [revealCurrentSharePasscode, setRevealCurrentSharePasscode] = useState(false);
+  const [copiedCurrentSharePasscode, setCopiedCurrentSharePasscode] = useState(false);
+  const [isEditingSharePasscode, setIsEditingSharePasscode] = useState(false);
 
   const [unlockModalWs, setUnlockModalWs] = useState<WorkspaceSummary | null>(null);
   const [unlockModalInput, setUnlockModalInput] = useState('');
@@ -199,6 +207,31 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     void refreshNearbyBluetooth();
     return unsub;
   }, [refreshNearbyBluetooth]);
+
+  useEffect(() => {
+    let active = true;
+    const wsOwnerUid = activeWorkspace?.ownerUid;
+    const hasPasscode = Boolean(activeWorkspace?.hasSharePasscode);
+    if (!wsOwnerUid || !isWorkspaceOwner || !isAdmin || !hasPasscode) {
+      setCurrentSharePasscode('');
+      setLoadingCurrentSharePasscode(false);
+      setRevealCurrentSharePasscode(false);
+      setIsEditingSharePasscode(false);
+      return;
+    }
+    setLoadingCurrentSharePasscode(true);
+    void getWorkspaceSharePasscodePlain(wsOwnerUid)
+      .then((plain) => {
+        if (!active) return;
+        setCurrentSharePasscode(plain);
+      })
+      .finally(() => {
+        if (active) setLoadingCurrentSharePasscode(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeWorkspace?.ownerUid, activeWorkspace?.hasSharePasscode, isWorkspaceOwner, isAdmin]);
 
   useEffect(() => {
     setNamaIsp(settings.NAMA_ISP || '');
@@ -574,11 +607,16 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   const handleSaveSharePasscode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWorkspace || !isWorkspaceOwner || !isAdmin) return;
+    const nextPasscode = sharePasscodeInput.trim();
     setSharePasscodeSaving(true);
     setNotice(null);
     try {
-      await updateWorkspaceSharePasscode(activeWorkspace.ownerUid, sharePasscodeInput);
+      await updateWorkspaceSharePasscode(activeWorkspace.ownerUid, nextPasscode);
+      setCurrentSharePasscode(nextPasscode);
       setSharePasscodeInput('');
+      setShowSharePasscodeInput(false);
+      setIsEditingSharePasscode(false);
+      setCopiedCurrentSharePasscode(false);
       await onRefreshWorkspaces();
       setNotice({
         type: 'success',
@@ -597,6 +635,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     setNotice(null);
     try {
       await updateWorkspaceSharePasscode(activeWorkspace.ownerUid, '');
+      setCurrentSharePasscode('');
+      setRevealCurrentSharePasscode(false);
+      setCopiedCurrentSharePasscode(false);
+      setIsEditingSharePasscode(false);
       setSharePasscodeInput('');
       await onRefreshWorkspaces();
       setNotice({
@@ -608,6 +650,14 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
     } finally {
       setSharePasscodeSaving(false);
     }
+  };
+
+  const handleCopyCurrentSharePasscode = () => {
+    if (!currentSharePasscode || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(currentSharePasscode).then(() => {
+      setCopiedCurrentSharePasscode(true);
+      window.setTimeout(() => setCopiedCurrentSharePasscode(false), 2000);
+    });
   };
 
   const handleRequestSwitchWorkspace = (ws: WorkspaceSummary) => {
@@ -792,60 +842,158 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
                 </span>
               </div>
 
-              <form onSubmit={handleSaveSharePasscode} className="flex flex-col sm:flex-row gap-2 text-xs">
-                <div className="relative flex-1">
-                  <input
-                    type={showSharePasscodeInput ? 'text' : 'password'}
-                    value={sharePasscodeInput}
-                    onChange={(e) => setSharePasscodeInput(e.target.value)}
-                    required
-                    minLength={4}
-                    maxLength={64}
-                    autoComplete="new-password"
-                    placeholder={
-                      activeWorkspace?.hasSharePasscode
-                        ? 'Ketik sandi berbagi baru (min. 4 karakter)'
-                        : 'Atur sandi masuk berbagi (min. 4 karakter)'
-                    }
-                    className="w-full pl-3 pr-9 py-2 rounded-lg border app-surface-muted"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSharePasscodeInput((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    aria-label="Tampilkan atau sembunyikan sandi berbagi"
-                  >
-                    {showSharePasscodeInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
+              {activeWorkspace?.hasSharePasscode && (
+                <div className="p-3 rounded-lg border app-surface-muted space-y-2.5 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        Sandi Terpasang Saat Ini
+                      </div>
+                      {loadingCurrentSharePasscode ? (
+                        <div className="text-xs text-[var(--text-muted)] mt-0.5">Memuat sandi...</div>
+                      ) : currentSharePasscode ? (
+                        <div className="font-mono font-bold text-sm tracking-wide mt-0.5 break-all">
+                          {revealCurrentSharePasscode
+                            ? currentSharePasscode
+                            : '•'.repeat(Math.min(12, Math.max(6, currentSharePasscode.length)))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                          Sandi aktif dari pengaturan sebelumnya. Klik &quot;Ganti Sandi Masuk Berbagi&quot; untuk menyetel ulang agar sandi dapat dilihat.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {currentSharePasscode && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setRevealCurrentSharePasscode((v) => !v)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border app-surface text-[11px] font-semibold hover:opacity-85 cursor-pointer"
+                          >
+                            {revealCurrentSharePasscode ? (
+                              <>
+                                <EyeOff className="w-3.5 h-3.5" />
+                                <span>Sembunyikan</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-emerald-500" />
+                                <span>Lihat Sandi</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCopyCurrentSharePasscode}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border app-surface text-[11px] font-semibold hover:opacity-85 cursor-pointer"
+                          >
+                            {copiedCurrentSharePasscode ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                <span className="text-emerald-500">Tersalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Salin</span>
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingSharePasscode((prev) => !prev);
+                          setSharePasscodeInput('');
+                          setShowSharePasscodeInput(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Ganti Sandi Masuk Berbagi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearSharePasscode()}
+                        disabled={sharePasscodeSaving}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 text-[11px] font-semibold cursor-pointer hover:bg-red-500/20 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
+              )}
 
-                <button
-                  type="submit"
-                  disabled={sharePasscodeSaving || sharePasscodeInput.trim().length < 4}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>
-                    {sharePasscodeSaving
-                      ? 'Menyimpan...'
-                      : activeWorkspace?.hasSharePasscode
-                      ? 'Ubah Sandi'
-                      : 'Simpan Sandi'}
-                  </span>
-                </button>
+              {(!activeWorkspace?.hasSharePasscode || isEditingSharePasscode) && (
+                <form onSubmit={handleSaveSharePasscode} className="space-y-2 text-xs">
+                  {activeWorkspace?.hasSharePasscode && (
+                    <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Ganti Sandi Masuk Berbagi
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type={showSharePasscodeInput ? 'text' : 'password'}
+                        value={sharePasscodeInput}
+                        onChange={(e) => setSharePasscodeInput(e.target.value)}
+                        required
+                        minLength={4}
+                        maxLength={64}
+                        autoComplete="new-password"
+                        placeholder={
+                          activeWorkspace?.hasSharePasscode
+                            ? 'Masukkan sandi masuk berbagi baru (min. 4 karakter)'
+                            : 'Atur sandi masuk berbagi (min. 4 karakter)'
+                        }
+                        className="w-full pl-3 pr-9 py-2 rounded-lg border app-surface-muted"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSharePasscodeInput((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        aria-label="Tampilkan atau sembunyikan sandi berbagi"
+                      >
+                        {showSharePasscodeInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
 
-                {activeWorkspace?.hasSharePasscode && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClearSharePasscode()}
-                    disabled={sharePasscodeSaving}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 font-semibold whitespace-nowrap cursor-pointer hover:bg-red-500/20 disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Hapus Sandi</span>
-                  </button>
-                )}
-              </form>
+                    <button
+                      type="submit"
+                      disabled={sharePasscodeSaving || sharePasscodeInput.trim().length < 4}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>
+                        {sharePasscodeSaving
+                          ? 'Menyimpan...'
+                          : activeWorkspace?.hasSharePasscode
+                          ? 'Simpan Sandi Baru'
+                          : 'Simpan Sandi'}
+                      </span>
+                    </button>
+
+                    {activeWorkspace?.hasSharePasscode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingSharePasscode(false);
+                          setSharePasscodeInput('');
+                        }}
+                        disabled={sharePasscodeSaving}
+                        className="inline-flex items-center justify-center px-3 py-2 rounded-lg border app-surface-muted font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        Batal
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
             </div>
           )}
         </div>

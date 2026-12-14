@@ -15,6 +15,18 @@
       },
       "required": ["ownerUid", "ownerEmail", "allowedEmails", "namaIsp", "createdAt", "updatedAt"]
     },
+    "WorkspacePrivateDoc": {
+      "title": "WorkspacePrivateDoc",
+      "description": "Owner-only encrypted private data for a workspace (e.g., encrypted share passcode)",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sharePasscodeCipher": { "type": "string", "maxLength": 512 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "ownerUid", "sharePasscodeCipher", "updatedAt"]
+    },
     "StaffUser": {
       "title": "StaffUser",
       "description": "Custom username/password operator account inside an ISP workspace",
@@ -207,6 +219,10 @@
     "/workspaces/{ownerUid}": {
       "schema": { "$ref": "#/entities/Workspace" },
       "description": "Workspace root owned by verified Firebase user and shared with bounded allowedEmails"
+    },
+    "/workspaces/{ownerUid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/WorkspacePrivateDoc" },
+      "description": "Owner-only private workspace settings such as the encrypted share passcode"
     },
     "/workspaces/{ownerUid}/staff/{staffId}": {
       "schema": { "$ref": "#/entities/StaffUser" },
