@@ -1395,7 +1395,7 @@ export default function App() {
     }> = [
       { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'pembayaran', label: 'Pembayaran', icon: CreditCard, roles: ['Admin', 'Kasir'] },
-      { key: 'tagihan', label: 'Tagihan WA', icon: MessageCircle, roles: ['Admin', 'Kasir', 'Teknisi'] },
+      { key: 'tagihan', label: 'Tagihan WA', icon: MessageCircle, roles: ['Admin', 'Kasir'] },
       { key: 'pelanggan', label: 'Pelanggan', icon: Users, roles: ['Admin', 'Teknisi'] },
       { key: 'absensi', label: 'Absensi', icon: Camera, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'petugas', label: 'Username Petugas', icon: UserCog, roles: ['Admin'] },
@@ -1947,7 +1947,7 @@ export default function App() {
             />
           )}
 
-          {activeNav === 'tagihan' && (
+          {activeNav === 'tagihan' && (user.Role === 'Admin' || user.Role === 'Kasir') && (
             <TagihanWaView
               ownerUid={ownerUid}
               bulan={bulan}

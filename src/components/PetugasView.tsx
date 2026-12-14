@@ -350,7 +350,7 @@ export const PetugasView: React.FC<PetugasViewProps> = ({
             >
               <option value="Admin">Admin (Akses Penuh)</option>
               <option value="Kasir">Kasir (Pembayaran &amp; Tagihan)</option>
-              <option value="Teknisi">Teknisi (Pelanggan &amp; Isolir)</option>
+              <option value="Teknisi">Teknisi (Pelanggan &amp; Lokasi)</option>
             </select>
             <button
               type="submit"

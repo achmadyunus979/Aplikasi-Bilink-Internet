@@ -144,7 +144,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Perbarui Status Aktif, Isolir, atau Nonaktif',
         detail:
-          'Pelanggan berstatus Aktif yang sudah memasuki atau melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir tepat di tanggal tersebut, lalu otomatis kembali Aktif setelah pembayaran dicatat. Anda juga dapat mengubah status secara manual lewat tombol edit pada baris pelanggan.',
+          'Pelanggan berstatus Aktif yang sudah memasuki atau melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir tepat di tanggal tersebut, lalu otomatis kembali Aktif setelah pembayaran dicatat. Admin juga dapat mengubah status secara manual pada kolom Status atau tombol edit.',
       },
     ],
     tips: [
@@ -157,7 +157,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
     order: '03',
     title: 'Menagih Bulanan & Kirim WhatsApp 1-Klik',
     summary: 'Cek tagihan jatuh tempo, catat janji bayar, dan kirim pesan WhatsApp berisi link invoice online.',
-    roles: ['Admin', 'Kasir', 'Teknisi'],
+    roles: ['Admin', 'Kasir'],
     targetKey: 'tagihan',
     targetLabel: 'Buka Tagihan WA',
     icon: MessageCircle,
@@ -295,7 +295,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Pahami Batasan Hak Akses Role',
         detail:
-          'Admin memiliki akses penuh termasuk Keuangan, Laporan, dan Pengaturan ISP. Kasir fokus pada Pembayaran, Tagihan WA, dan Absensi. Teknisi fokus pada Pelanggan, Tagihan WA, dan Absensi.',
+          'Admin memiliki akses penuh termasuk Keuangan, Laporan, Pengaturan ISP, serta ubah/hapus dan ganti status pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, dan Absensi. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi tanpa edit/hapus/ubah status) dan Absensi.',
       },
       {
         title: 'Ganti Sandi atau Hapus Akun Staf',

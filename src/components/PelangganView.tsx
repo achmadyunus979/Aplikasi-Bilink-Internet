@@ -125,7 +125,8 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isAdmin = userRole === 'Admin';
-  const canEditStatus = userRole === 'Admin' || userRole === 'Teknisi';
+  const canEditStatus = isAdmin;
+  const canViewActions = isAdmin || userRole === 'Teknisi';
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -190,6 +191,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   };
 
   const openCreate = () => {
+    if (!isAdmin) return;
     setEditingId(null);
     setForm(EMPTY_FORM);
     setShowMapPicker(false);
@@ -200,6 +202,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   };
 
   const openEdit = (cust: Pelanggan) => {
+    if (!isAdmin) return;
     setEditingId(cust.ID_Pelanggan);
     setSaveError('');
     setMapsResolveNote('');
@@ -277,6 +280,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     unlockAudioPlayback();
     const pendingKey = editingId ? editingId : `new:${form.Nama}`;
     markCustomerPending(pendingKey);
@@ -355,7 +359,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   };
 
   const handleQuickStatus = async (cust: Pelanggan, nextStatus: ServiceStatus) => {
-    if (cust.Status_Layanan === nextStatus) return;
+    if (!canEditStatus || cust.Status_Layanan === nextStatus) return;
     unlockAudioPlayback();
     markCustomerPending(cust.ID_Pelanggan);
     try {
@@ -384,7 +388,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleting) return;
+    if (!isAdmin || !deleteTarget || deleting) return;
     setDeleting(true);
     setNotice(null);
     try {
@@ -565,13 +569,13 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                 <th className="py-2.5 px-3 font-medium">Paket &amp; JT</th>
                 <th className="py-2.5 px-3 font-medium text-right">Harga</th>
                 <th className="py-2.5 px-3 font-medium">Status</th>
-                {canEditStatus && <th className="py-2.5 pl-3 font-medium text-right">Aksi</th>}
+                {canViewActions && <th className="py-2.5 pl-3 font-medium text-right">Aksi</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-[var(--text-muted)]">
+                  <td colSpan={canViewActions ? 7 : 6} className="py-10 text-center text-[var(--text-muted)]">
                     Tidak ada data pelanggan yang cocok.
                   </td>
                 </tr>
@@ -618,10 +622,20 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                         <option value="Nonaktif">Nonaktif</option>
                       </select>
                     ) : (
-                      <span>{c.Status_Layanan}</span>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md border app-surface-muted text-xs font-semibold ${
+                          c.Status_Layanan === 'Aktif'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : c.Status_Layanan === 'Isolir'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-red-500'
+                        }`}
+                      >
+                        {c.Status_Layanan}
+                      </span>
                     )}
                   </td>
-                  {canEditStatus && (
+                  {canViewActions && (
                     <td className="py-3 pl-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button
