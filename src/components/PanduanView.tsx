@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Banknote,
@@ -43,7 +43,6 @@ interface GuideStep {
 
 interface GuideSection {
   id: string;
-  order: string;
   title: string;
   summary: string;
   roles: UserRole[];
@@ -54,44 +53,100 @@ interface GuideSection {
   tips: string[];
 }
 
-const QUICK_WORKFLOW: Array<{
+interface WorkflowItem {
   step: string;
   title: string;
   desc: string;
   targetKey: PanduanTargetKey;
-}> = [
-  {
-    step: '01',
-    title: 'Lengkapi Profil & Rekening',
-    desc: 'Atur nama ISP, rekening transfer, QRIS, dan printer thermal di Pengaturan.',
-    targetKey: 'pengaturan',
-  },
-  {
-    step: '02',
-    title: 'Input Data Pelanggan',
-    desc: 'Tambahkan nama, alamat lengkap, nomor WA, paket, dan tanggal jatuh tempo.',
-    targetKey: 'pelanggan',
-  },
-  {
-    step: '03',
-    title: 'Kirim Tagihan WhatsApp',
-    desc: 'Filter pelanggan belum lunas lalu kirim tagihan 1-klik beserta link invoice.',
-    targetKey: 'tagihan',
-  },
-  {
-    step: '04',
-    title: 'Catat Bayar & Cetak Struk',
-    desc: 'Input pelunasan tunai/transfer/QRIS, cetak struk thermal, atau kirim bukti WA.',
-    targetKey: 'pembayaran',
-  },
-];
+}
+
+const WORKFLOW_BY_ROLE: Record<UserRole, WorkflowItem[]> = {
+  Admin: [
+    {
+      step: '01',
+      title: 'Profil, Rekening & Lokasi',
+      desc: 'Atur nama ISP, rekening bank, QRIS, printer thermal, serta titik GPS kantor absensi.',
+      targetKey: 'pengaturan',
+    },
+    {
+      step: '02',
+      title: 'Kelola Data Pelanggan',
+      desc: 'Tambah atau impor pelanggan, paket internet, tanggal jatuh tempo, dan tautan Google Maps.',
+      targetKey: 'pelanggan',
+    },
+    {
+      step: '03',
+      title: 'Tagih WA & Terima Bayar',
+      desc: 'Kirim tagihan WhatsApp 1-klik, catat janji bayar, input pelunasan, dan cetak struk.',
+      targetKey: 'tagihan',
+    },
+    {
+      step: '04',
+      title: 'Keuangan, Gaji & Laporan',
+      desc: 'Catat uang masuk/keluar, bayar gaji harian berbasis absensi valid, dan audit setoran.',
+      targetKey: 'keuangan',
+    },
+  ],
+  Kasir: [
+    {
+      step: '01',
+      title: 'Absen Masuk & Lokasi GPS',
+      desc: 'Buka menu Absensi di awal shift, ambil foto kamera, dan pastikan GPS di area kantor.',
+      targetKey: 'absensi',
+    },
+    {
+      step: '02',
+      title: 'Pantau Jatuh Tempo',
+      desc: 'Cek daftar pelanggan belum bayar atau menunggak di Dashboard pada periode aktif.',
+      targetKey: 'dashboard',
+    },
+    {
+      step: '03',
+      title: 'Kirim Tagihan WhatsApp',
+      desc: 'Filter status Belum Lunas, catat janji bayar bila ada kelonggaran, dan kirim pesan WA.',
+      targetKey: 'tagihan',
+    },
+    {
+      step: '04',
+      title: 'Catat Bayar & Absen Pulang',
+      desc: 'Input pelunasan Tunai/Transfer/QRIS, cetak struk thermal, lalu absen pulang sebelum 23:59.',
+      targetKey: 'pembayaran',
+    },
+  ],
+  Teknisi: [
+    {
+      step: '01',
+      title: 'Absen Masuk & GPS',
+      desc: 'Lakukan absen masuk dengan foto kamera dan GPS aktif agar tercatat memenuhi syarat kerja.',
+      targetKey: 'absensi',
+    },
+    {
+      step: '02',
+      title: 'Cek Status Pelanggan',
+      desc: 'Pantau daftar pelanggan berstatus Aktif, Isolir, atau Nonaktif serta pencarian nama/alamat.',
+      targetKey: 'pelanggan',
+    },
+    {
+      step: '03',
+      title: 'Buka Peta & Rute Lokasi',
+      desc: 'Klik ikon pin peta untuk navigasi Google Maps ke rumah pelanggan atau bagikan lokasi via WA.',
+      targetKey: 'pelanggan',
+    },
+    {
+      step: '04',
+      title: 'Absen Pulang & Slip Gaji',
+      desc: 'Lakukan absen pulang sebelum Auto-Off pukul 23:59 dan cek rincian slip gaji pribadi Anda.',
+      targetKey: 'gaji',
+    },
+  ],
+};
 
 const GUIDE_SECTIONS: GuideSection[] = [
   {
     id: 'pengaturan-awal',
-    order: '01',
-    title: 'Pengaturan Awal, Bank, QRIS & Printer Thermal',
-    summary: 'Wajib disiapkan pertama kali agar nama ISP, rekening, QRIS, dan struk cetak tampil benar.',
+    title: 'Pengaturan Awal, Bank, QRIS, Thermal & Ruang Kerja',
+    summary:
+      'Siapkan identitas ISP, rekening transfer, QRIS, printer thermal Bluetooth, backup data, dan akses berbagi tim.',
     roles: ['Admin'],
     targetKey: 'pengaturan',
     targetLabel: 'Buka Pengaturan',
@@ -100,304 +155,398 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Isi Profil ISP & Tautan Invoice',
         detail:
-          'Buka menu Pengaturan, lalu lengkapi Nama ISP, Alamat, dan Kontak WA. Data ini otomatis muncul di header invoice online dan struk pembayaran pelanggan.',
+          'Buka menu Pengaturan, lalu lengkapi Nama ISP, Alamat ISP, dan Kontak WA CS. Kosongkan URL Dasar Invoice agar sistem memakai tautan singkat otomatis (/n/xxxxxxxxxx) pada nota online.',
       },
       {
         title: 'Tambahkan Rekening Bank & Gambar QRIS',
         detail:
-          'Masukkan daftar bank penerima (Nama Bank, No. Rekening, Atas Nama) dan unggah foto QRIS jika menerima pembayaran scan QR. Aktifkan opsi tampilkan QRIS lalu klik Simpan.',
+          'Masukkan daftar bank penerima (Bank, No. Rekening, Atas Nama) dan unggah gambar QRIS. Gunakan kotak centang Aktifkan Tampilan QRIS (Enable / Disable) untuk memunculkan atau menyembunyikan QRIS di Nota Online dan menu Pembayaran.',
       },
       {
-        title: 'Hubungkan Printer Thermal Bluetooth',
+        title: 'Hubungkan Printer Thermal & Bluetooth',
         detail:
-          'Pilih ukuran kertas (58mm atau 80mm), nyalakan Bluetooth laptop/HP, klik Cari & Hubungkan Printer, lalu jalankan Tes Print Thermal untuk memastikan hasil cetak rapi.',
+          'Pilih metode cetak (Bluetooth ESC/POS atau Browser / USB) dan lebar kertas (58mm atau 80mm). Klik Cari Bluetooth di Lokasi atau Deteksi Ulang, uji dengan Tes Print Thermal, lalu klik Simpan Pengaturan Thermal.',
       },
       {
-        title: 'Cadangkan Data Secara Berkala',
+        title: 'Kelola Sinkron Email, Sandi Masuk Berbagi, Backup & Reset',
         detail:
-          'Gunakan bagian Backup & Restore Data untuk mengunduh file Excel (.xlsx) sebelum melakukan perubahan data besar.',
+          'Pada bagian Sinkron Akun Google, Admin pemilik ruang kerja dapat melihat sandi berbagi yang terpasang, menggantinya lewat menu Ganti Sandi Masuk Berbagi, atau memberi akses ke email Google tim lain. Gunakan Backup & Restore untuk ekspor/impor file Excel (.xlsx/.xls/.csv/.json), atau Buka Menu Reset jika ingin mengosongkan data.',
       },
     ],
     tips: [
-      'Kasir dan Teknisi tetap dapat membuka menu Pengaturan untuk memilih tema tampilan (Terang, Gelap, atau Glass) serta mengatur suara briefing.',
-      'Jika ingin tim lain mengakses database yang sama lewat akun Google berbeda, Admin dapat menambahkan email mereka pada menu Sinkron Email.',
+      'Kasir dan Teknisi tetap dapat membuka menu Pengaturan secara terbatas untuk mengganti tema tampilan, mengatur Asisten Suara AI, menghubungkan printer Bluetooth, atau berpindah ruang kerja menggunakan Sandi Masuk Berbagi.',
+      'Simpan file Backup Excel secara berkala sebelum melakukan impor data massal atau reset aplikasi.',
     ],
   },
   {
-    id: 'kelola-pelanggan',
-    order: '02',
-    title: 'Menambah & Mengelola Data Pelanggan',
-    summary: 'Catat data pelanggan baru, paket internet, tanggal jatuh tempo, status layanan, dan lokasi rumah.',
-    roles: ['Admin', 'Teknisi'],
+    id: 'pengaturan-staf',
+    title: 'Pengaturan Tampilan, Suara AI, Printer & Ruang Kerja',
+    summary:
+      'Sesuaikan tema pencahayaan, asisten suara AI, koneksi printer Bluetooth, dan akses ruang kerja bersama.',
+    roles: ['Kasir', 'Teknisi'],
+    targetKey: 'pengaturan',
+    targetLabel: 'Buka Pengaturan',
+    icon: Settings,
+    steps: [
+      {
+        title: 'Pilih Mode Tampilan Pencahayaan',
+        detail:
+          'Di menu Pengaturan atau bilah bawah sidebar, pilih tema Gelap, Cerah, atau Liquid Glass sesuai kenyamanan mata saat bertugas di kantor maupun di lapangan.',
+      },
+      {
+        title: 'Atur Asisten Suara AI',
+        detail:
+          'Pilih mesin suara Gemini AI TTS atau Suara Browser (id-ID) yang dapat langsung dipakai tanpa API key, lalu klik Tes Suara untuk memastikan volume dan audio perangkat berjalan normal.',
+      },
+      {
+        title: 'Hubungkan Printer Thermal & Ruang Kerja Bersama',
+        detail:
+          'Jika bertugas mencetak struk, pilih ukuran kertas (58mm/80mm) dan klik Cari Bluetooth di Lokasi untuk menyambungkan printer. Bila perlu berpindah ke database ISP lain yang dibagikan Admin, pilih ruang kerja di bagian Sinkron Akun Google dan masukkan Sandi Masuk Berbagi.',
+      },
+    ],
+    tips: [
+      'Pengaturan sensitif seperti Profil ISP, Rekening Bank, QRIS, Backup/Restore, dan Reset Aplikasi hanya tersedia untuk akun Admin.',
+    ],
+  },
+  {
+    id: 'pelanggan-admin',
+    title: 'Mengelola Data, Impor Excel & Status Pelanggan',
+    summary:
+      'Tambah atau impor data pelanggan, atur jatuh tempo, kelola status layanan, serta bagikan rute Google Maps ke teknisi.',
+    roles: ['Admin'],
     targetKey: 'pelanggan',
     targetLabel: 'Buka Pelanggan',
     icon: Users,
     steps: [
       {
-        title: 'Tambah Pelanggan Baru',
+        title: 'Tambah Satuan atau Impor Excel/CSV',
         detail:
-          'Masuk ke menu Pelanggan dan klik Tambah Pelanggan. Isi Nama, No. WhatsApp (format 08xx atau 628xx), Alamat lengkap (RT/RW/Dusun/Patokan), Paket Internet, Nominal Tagihan, dan Tanggal Jatuh Tempo.',
+          'Masuk ke menu Pelanggan lalu klik Tambah Pelanggan untuk input manual (Nama, No. WA otomatis dinormalisasi ke 628xxx, Alamat lengkap, Paket Internet, Harga, dan Tanggal Jatuh Tempo), atau gunakan Template Excel dan Impor Excel/CSV untuk input massal.',
       },
       {
-        title: 'Simpan Titik Lokasi / Link Maps',
+        title: 'Simpan Titik Lokasi / Link Google Maps',
         detail:
-          'Tempel tautan Google Maps (termasuk link pendek maps.app.goo.gl) atau koordinat rumah pelanggan agar teknisi mudah menavigasi rute saat gangguan.',
+          'Tempel tautan Google Maps (termasuk link pendek maps.app.goo.gl) atau isi koordinat Lat/Lng pelanggan agar fitur Lihat Peta & Rute dan Bagikan Lokasi WA (/l/...) siap dipakai oleh teknisi di lapangan.',
       },
       {
-        title: 'Perbarui Status Aktif, Isolir, atau Nonaktif',
+        title: 'Pantau Isolir Otomatis & Ubah Status Manual',
         detail:
-          'Pelanggan berstatus Aktif yang sudah memasuki atau melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir tepat di tanggal tersebut, lalu otomatis kembali Aktif setelah pembayaran dicatat. Admin juga dapat mengubah status secara manual pada kolom Status atau tombol edit.',
+          'Pelanggan Aktif yang melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir, lalu otomatis kembali Aktif setelah pelunasan dicatat. Admin juga dapat mengubah status langsung (Aktif, Isolir, Nonaktif) atau mengedit/menghapus data.',
       },
     ],
     tips: [
-      'Pastikan kolom Alamat diisi cukup jelas karena di menu Tagihan WA dan Pembayaran, pencarian kini bisa menggunakan nama maupun alamat.',
-      'Jika ingin menangguhkan isolir otomatis bagi pelanggan yang meminta kelonggaran waktu, catat tanggal Janji Bayar di menu Tagihan WA atau Pelanggan.',
+      'Pastikan kolom Alamat diisi jelas (RT/RW/Dusun/Patokan) karena pencarian di menu Pelanggan, Tagihan WA, dan Pembayaran mendukung pencarian berdasarkan alamat.',
+    ],
+  },
+  {
+    id: 'pelanggan-teknisi',
+    title: 'Melihat Data Pelanggan, Peta Rute & Bagikan Lokasi',
+    summary:
+      'Cari data pelanggan di lapangan, cek status Aktif atau Isolir, buka navigasi Google Maps, dan bagikan rute via WhatsApp.',
+    roles: ['Teknisi'],
+    targetKey: 'pelanggan',
+    targetLabel: 'Buka Pelanggan',
+    icon: Users,
+    steps: [
+      {
+        title: 'Filter Status & Cari Alamat Pelanggan',
+        detail:
+          'Buka menu Pelanggan lalu gunakan tab Semua, Aktif, Isolir, atau Nonaktif. Ketik ID pelanggan, nama, nomor WA, atau nama jalan/dusun di kolom pencarian untuk menemukan rumah pelanggan dengan cepat.',
+      },
+      {
+        title: 'Buka Peta & Rute Navigasi Rumah Pelanggan',
+        detail:
+          'Pada kolom Aksi di sisi kanan baris pelanggan, klik ikon pin peta biru (Lihat Peta & Rute Pelanggan) untuk melihat titik koordinat dan membuka rute langsung menuju lokasi pelanggan di Google Maps.',
+      },
+      {
+        title: 'Bagikan Lokasi & Rute via WhatsApp',
+        detail:
+          'Klik ikon WhatsApp hijau (Bagikan Lokasi & Rute via WhatsApp) untuk mengirim tautan lokasi publik (/l/...) kepada rekan tim atau keperluan koordinasi lapangan.',
+      },
+    ],
+    tips: [
+      'Sesuai hak akses role Teknisi, menu Pelanggan hanya menyediakan aksi Lihat Peta & Bagikan Lokasi WA. Teknisi tidak dapat menambah, mengedit, menghapus data, ataupun mengubah status layanan pelanggan.',
+      'Jika menemukan status pelanggan belum berubah atau alamat/titik koordinat perlu diperbarui, laporkan ke Admin untuk diperbaiki.',
     ],
   },
   {
     id: 'tagihan-wa',
-    order: '03',
-    title: 'Menagih Bulanan & Kirim WhatsApp 1-Klik',
-    summary: 'Cek tagihan jatuh tempo, catat janji bayar, dan kirim pesan WhatsApp berisi link invoice online.',
+    title: 'Menagih Bulanan, Janji Bayar & Kirim WhatsApp 1-Klik',
+    summary:
+      'Cek tagihan jatuh tempo maupun tunggakan multi-bulan, catat janji bayar, dan kirim pesan WhatsApp berisi link invoice online.',
     roles: ['Admin', 'Kasir'],
     targetKey: 'tagihan',
     targetLabel: 'Buka Tagihan WA',
     icon: MessageCircle,
     steps: [
       {
-        title: 'Pilih Periode Bulan atau Rentang Tunggakan',
+        title: 'Pilih Periode Bulan & Hitung Tunggakan',
         detail:
-          'Pilih bulan tagihan di kanan atas. Jika pelanggan menunggak lebih dari 1 bulan, gunakan tombol +1 Bulan Lalu atau +2 Bulan Lalu (atau ikon kalender khusus per pelanggan) agar akumulasi tunggakan ikut masuk ke nominal WA.',
+          'Pilih bulan tagihan di bagian atas halaman. Jika pelanggan menunggak lebih dari satu bulan, gunakan pilihan rentang bulan atau tombol periode tunggakan per pelanggan agar total tagihan yang dikirim ikut mengakumulasi bulan yang belum dibayar.',
       },
       {
-        title: 'Cari Berdasarkan Nama, Alamat, ID, atau WA',
+        title: 'Filter Tab & Cari Pelanggan',
         detail:
-          'Gunakan filter tab Semua, Belum Lunas, Janji Bayar, atau Lunas, lalu ketik nama atau alamat pelanggan pada kolom pencarian.',
+          'Gunakan tab Semua, Belum Lunas, Janji Bayar, atau Lunas serta kolom pencarian (nama, alamat, ID pelanggan, atau nomor WA) untuk menyaring daftar penagihan.',
       },
       {
-        title: 'Kirim Tagihan WA atau Bukti Lunas',
+        title: 'Kirim Tagih WA atau Kirim Bukti WA',
         detail:
-          'Klik Tagih WA pada pelanggan Belum Bayar untuk membuka WhatsApp dengan isi pesan dan link invoice otomatis. Jika sudah lunas, tombol berubah menjadi Kirim Bukti WA.',
+          'Klik tombol Tagih WA pada pelanggan belum bayar untuk membuka WhatsApp dengan isi pesan dan tautan invoice publik (/n/...). Untuk pelanggan yang sudah lunas, tombol otomatis berubah menjadi Kirim Bukti WA.',
       },
       {
-        title: 'Catat Janji Bayar & Sesuaikan Template Pesan',
+        title: 'Catat Janji Bayar & Tinjau Template WA',
         detail:
-          'Bila pelanggan mengabari akan membayar di tanggal tertentu, klik ikon kalender jam (Janji Bayar) untuk mencatat tanggal & catatan. Selama tanggal Janji Bayar masih berlaku, status layanan tidak akan terisolir otomatis (dan jika sebelumnya sudah Isolir, status otomatis kembali ke Aktif / Belum Bayar). Admin/Kasir juga bisa mengubah susunan kalimat pesan di tab Template WA.',
+          'Bila pelanggan meminta kelonggaran tanggal bayar, klik ikon Catat / Ubah Janji Bayar agar statusnya tidak otomatis terisolir selama tanggal janji masih berlaku. Pada tab Template WA, Admin dapat menyunting dan menyimpan format pesan, sedangkan Kasir dapat melihat pratinjau format pesan yang berlaku.',
       },
     ],
     tips: [
-      'Gunakan tombol salin pesan atau pratinjau invoice online di sisi kanan baris pelanggan sebelum mengirim pesan jika ingin memastikan isi tagihan.',
+      'Gunakan tombol pratinjau invoice online di baris pelanggan sebelum mengirim pesan WA untuk memastikan rincian tagihan dan masa aktif sudah tepat.',
     ],
   },
   {
     id: 'input-pembayaran',
-    order: '04',
-    title: 'Mencatat Pembayaran & Cetak Struk',
-    summary: 'Proses pelunasan tagihan satu atau beberapa bulan sekaligus, lalu cetak struk atau kirim nota.',
+    title: 'Mencatat Pembayaran & Cetak Struk Thermal',
+    summary:
+      'Proses pelunasan tagihan satu atau beberapa bulan sekaligus, tampilkan QRIS loket, lalu cetak struk atau kirim bukti WA.',
     roles: ['Admin', 'Kasir'],
     targetKey: 'pembayaran',
     targetLabel: 'Buka Pembayaran',
     icon: CreditCard,
     steps: [
       {
-        title: 'Pilih Pelanggan yang Membayar',
+        title: 'Pilih Pelanggan pada Panel Input Pembayaran',
         detail:
-          'Di panel Input Pembayaran Baru pada menu Pembayaran, ketik nama, ID pelanggan (misal PLG-001), atau alamat pada kolom pencarian pelanggan.',
+          'Masuk ke menu Pembayaran, lalu cari pelanggan berdasarkan nama, ID (misal PLG-001), atau alamat pada kolom pencarian di form Input Pembayaran Baru.',
       },
       {
-        title: 'Tentukan Bulan & Metode Pembayaran',
+        title: 'Pilih Bulan Tagihan & Metode Pembayaran',
         detail:
-          'Centang bulan tagihan yang dibayarkan (bisa lebih dari satu bulan untuk tunggakan), pilih metode Tunai, Transfer, atau QRIS, lalu periksa nominal bayar.',
+          'Centang satu atau beberapa bulan tagihan yang dilunasi, pilih metode Tunai, Transfer (pilih rekening bank tujuan), atau QRIS. Jika pelanggan ingin scan QRIS di tempat, buka tampilan Scan QRIS Pembayaran.',
       },
       {
-        title: 'Simpan & Cetak Struk / Kirim Bukti WA',
+        title: 'Simpan, Cetak Struk & Kirim Bukti WA',
         detail:
-          'Klik Simpan Pembayaran. Transaksi langsung masuk ke daftar Lunas dengan kode TRX resmi, siap dicetak lewat printer thermal atau dikirim bukti pembayarannya ke WhatsApp pelanggan.',
+          'Klik Simpan Pembayaran untuk menerbitkan kode transaksi TRX resmi. Setelah tersimpan, cetak struk lewat printer thermal Bluetooth/Browser, putar konfirmasi suara AI, atau kirim bukti bayar via WhatsApp. Pelanggan berstatus Isolir otomatis aktif kembali setelah lunas.',
       },
     ],
     tips: [
-      'Jika pelanggan ingin scan QR langsung di loket, buka modal Scan QRIS Pembayaran agar QRIS ISP tampil jelas di layar.',
+      'Penghapusan riwayat transaksi yang sudah tersimpan hanya dapat dilakukan oleh Admin; jika Kasir keliru menginput data, segera hubungi Admin untuk penghapusan transaksi.',
     ],
   },
   {
     id: 'dashboard-pantau',
-    order: '05',
-    title: 'Memantau Dashboard & Jatuh Tempo',
-    summary: 'Pantau pemasukan periode, total tunggakan, grafik arus kas 6 bulan, dan daftar penagihan cepat.',
+    title: 'Memantau Dashboard, Arus Kas & Jatuh Tempo',
+    summary:
+      'Pantau ringkasan pelanggan aktif/isolir, pemasukan periode, tunggakan, laba bersih, grafik 6 bulan, dan ringkasan suara AI.',
     roles: ['Admin', 'Kasir', 'Teknisi'],
     targetKey: 'dashboard',
     targetLabel: 'Buka Dashboard',
     icon: LayoutDashboard,
     steps: [
       {
-        title: 'Pilih Bulan Pantauan',
+        title: 'Pilih Bulan Pantauan & Cek Kartu Ringkasan',
         detail:
-          'Ubah pemilih bulan di bagian atas Dashboard untuk melihat angka pelanggan aktif, status isolir, pemasukan terkumpul, dan total tunggakan periode tersebut.',
+          'Ubah filter bulan di kanan atas Dashboard untuk meninjau Total Pelanggan (Aktif, Isolir, Nonaktif), Pemasukan Periode (gabungan tagihan lunas & uang masuk tambahan), Total Tunggakan, serta Laba / Hasil Bersih.',
       },
       {
-        title: 'Tindak Lanjut Daftar Jatuh Tempo & Menunggak',
+        title: 'Pantau Daftar Jatuh Tempo & Menunggak',
         detail:
-          'Di bagian bawah Dashboard terdapat daftar pelanggan yang belum bayar atau menunggak. Klik tombol aksi cepat untuk langsung mencatat pembayaran, kirim WA, atau membuka invoice online.',
+          'Di panel Jatuh Tempo & Menunggak, lihat daftar pelanggan yang belum melunasi tagihan beserta jumlah bulan dan status Isolir/Janji Bayar. Klik ikon invoice publik untuk melihat nota online; khusus Admin dan Kasir juga tersedia tombol cepat Bayar dan kirim WA.',
       },
       {
-        title: 'Putar Ringkasan Suara Operasional',
+        title: 'Putar Ringkasan Suara AI & Grafik 6 Bulan',
         detail:
-          'Klik tombol Putar Ringkasan Suara di Dashboard jika ingin mendengarkan rekap pemasukan dan tunggakan periode berjalan secara audio.',
+          'Klik tombol Dengarkan Ringkasan Suara AI di kanan atas untuk mendengarkan laporan singkat operasional secara audio, serta pantau grafik Arus Kas 6 Bulan Terakhir di bagian kiri.',
       },
     ],
     tips: [
-      'Grafik Arus Kas 6 Bulan Terakhir membantu melihat tren pertumbuhan pemasukan dibandingkan pengeluaran operasional tiap bulan.',
+      'Untuk tagihan bulan berjalan, daftar jatuh tempo bulan aktif mulai ditampilkan setelah melewati tanggal 10 sesuai aturan tampilan Dashboard.',
     ],
   },
   {
     id: 'absensi-petugas',
-    order: '06',
-    title: 'Absensi Foto & Lokasi Petugas',
-    summary: 'Catat kehadiran masuk dan pulang staf dengan kamera selfie dan titik koordinat GPS.',
+    title: 'Absensi Foto Kamera, GPS, Auto-Off 23:59 & Pengingat AI',
+    summary:
+      'Catat kehadiran masuk dan pulang dengan foto kamera serta lokasi GPS agar memenuhi syarat kerja dan penggajian harian.',
     roles: ['Admin', 'Kasir', 'Teknisi'],
     targetKey: 'absensi',
     targetLabel: 'Buka Absensi',
     icon: Camera,
     steps: [
       {
-        title: 'Izinkan Akses Kamera & GPS Browser',
+        title: 'Aktifkan Izin Kamera & Lokasi GPS Browser',
         detail:
-          'Saat membuka menu Absensi, pastikan izin kamera dan lokasi aktif agar sistem dapat memotret kehadiran dan membaca jarak dari kantor.',
+          'Saat membuka tab Absen Hari Ini di menu Absensi, izinkan akses kamera dan GPS akurasi tinggi pada perangkat agar sistem memotret bukti kehadiran sekaligus mengukur jarak dari titik lokasi yang ditentukan Admin.',
       },
       {
-        title: 'Lakukan Absen Masuk & Pulang',
+        title: 'Pilih Status & Lakukan Absen Masuk / Pulang',
         detail:
-          'Pilih status kehadiran (Hadir, Izin, atau Sakit), isi catatan bila diperlukan, lalu klik tombol Absen Masuk di awal shift dan Absen Pulang setelah selesai bekerja.',
+          'Pilih pilihan kehadiran: Masuk Kerja, Tugas Luar, Izin, atau Sakit, tambahkan catatan bila perlu, lalu klik Absen Masuk saat mulai shift dan Absen Pulang setelah selesai bekerja.',
       },
       {
-        title: 'Kelola Titik Kantor, Pengingat AI & Auto-Off 23:59',
+        title: 'Auto-Off Pukul 23:59 & Notifikasi AI Pengingat Pulang',
         detail:
-          'Admin dapat menetapkan koordinat kantor, radius toleransi absen, dan durasi Notifikasi AI pengingat jam pulang. Jika petugas sudah absen masuk namun lupa absen pulang hingga tengah malam, sistem otomatis mencatat Auto-Off pukul 23:59.',
+          'Jika petugas lupa melakukan absen pulang setelah jam kerja berakhir, aplikasi memunculkan pengingat notifikasi dan suara AI sebelum jam pulang (sesuai durasi yang diatur Admin), dan sistem otomatis mencatat Auto-Off pada pukul 23:59 bila belum diabsen pulang.',
+      },
+      {
+        title: 'Riwayat Kehadiran & Pengaturan Lokasi (Admin)',
+        detail:
+          'Kasir dan Teknisi dapat melihat catatan kehadirannya di tab Riwayat Saya. Khusus Admin memiliki tab Riwayat & Rekap seluruh tim (termasuk edit/hapus data) serta tab Lokasi & Jam Kerja untuk mengatur koordinat kantor, radius toleransi, jam masuk/pulang, dan pengingat AI.',
       },
     ],
     tips: [
-      'Gunakan koneksi internet yang stabil dan aktifkan GPS akurasi tinggi pada ponsel saat petugas absen di lapangan.',
-      'Agar absensi dihitung memenuhi syarat penggajian harian, pastikan absen masuk dilakukan sesuai lokasi yang ditentukan Admin.',
+      'Agar absensi dihitung memenuhi syarat perhitungan gaji harian, pastikan Anda melakukan Absen Masuk dan berada pada lokasi yang sesuai ketentuan Admin.',
     ],
   },
   {
-    id: 'gaji-karyawan',
-    order: '07',
-    title: 'Pengaturan Tarif Gaji Harian & Slip Gaji Online',
-    summary: 'Hitung gaji otomatis berdasarkan absensi yang memenuhi syarat dan terbitkan nota pembayaran gaji online.',
-    roles: ['Admin', 'Kasir', 'Teknisi'],
+    id: 'gaji-admin',
+    title: 'Mengatur Tarif Gaji Harian, Bayar Gaji & Nota Online',
+    summary:
+      'Tetapkan tarif harian per karyawan, hitung otomatis dari absensi yang memenuhi syarat, dan terbitkan slip gaji online.',
+    roles: ['Admin'],
     targetKey: 'gaji',
     targetLabel: 'Buka Menu Gaji',
     icon: Banknote,
     steps: [
       {
-        title: 'Atur Tarif Gaji Harian (Khusus Admin)',
+        title: 'Atur Tarif Harian Petugas (Khusus Admin)',
         detail:
-          'Admin menentukan nominal gaji harian untuk masing-masing karyawan/petugas serta nomor WhatsApp penerima slip gaji pada tab Tarif Harian Petugas.',
+          'Buka tab Tarif Harian Petugas pada menu Gaji untuk mengisi nominal gaji harian dan nomor WhatsApp penerima masing-masing karyawan/petugas, lalu simpan perubahan tarif.',
       },
       {
-        title: 'Hitung & Bayar Gaji Berdasarkan Absensi Valid',
+        title: 'Pilih Karyawan & Rentang Periode Gaji',
         detail:
-          'Pilih petugas dan rentang tanggal periode. Sistem otomatis menandai absensi yang memenuhi syarat (absen masuk valid dan lokasi sesuai ketentuan Admin) serta belum pernah dibayarkan sebelumnya.',
+          'Di tab Hitung & Bayar Gaji, pilih petugas serta tanggal mulai–selesai periode. Sistem otomatis menyaring tanggal absensi yang memenuhi syarat (absen masuk valid dan lokasi sesuai ketentuan Admin) serta belum pernah dibayarkan sebelumnya.',
       },
       {
-        title: 'Nota Pembayaran Gaji Online & Pencatatan Keuangan',
+        title: 'Klik Bayar Gaji, Nota Online & Pencatatan Keuangan',
         detail:
-          'Saat klik Bayar Gaji, slip gaji langsung tersimpan, muncul nota pembayaran online yang dapat dicetak atau dibagikan link-nya via WhatsApp, dan otomatis tercatat sebagai pengeluaran operasional di menu Keuangan.',
+          'Klik Bayar Gaji untuk menyimpan pembayaran. Sistem langsung menampilkan Nota Pembayaran Gaji Online (/g/...) yang siap dicetak atau dikirim via WhatsApp ke petugas, sekaligus otomatis mencatat nominal gaji sebagai Uang Keluar di menu Keuangan.',
       },
     ],
     tips: [
-      'Kasir dan Teknisi tetap dapat membuka menu Gaji untuk melihat slip gaji miliknya sendiri, namun tidak dapat membuka atau melihat slip gaji karyawan lain maupun mengubah tarif harian.',
+      'Tanggal absensi yang sudah dibayarkan otomatis ditandai lunas sehingga tidak akan terhitung ganda pada pembayaran gaji periode berikutnya.',
+    ],
+  },
+  {
+    id: 'gaji-staf',
+    title: 'Melihat & Mengunduh Slip Gaji Saya',
+    summary:
+      'Pantau riwayat pembayaran gaji pribadi, jumlah hari kerja yang memenuhi syarat, dan buka nota pembayaran online.',
+    roles: ['Kasir', 'Teknisi'],
+    targetKey: 'gaji',
+    targetLabel: 'Buka Slip Gaji Saya',
+    icon: Banknote,
+    steps: [
+      {
+        title: 'Buka Menu Gaji (Slip Gaji Saya)',
+        detail:
+          'Masuk ke menu Gaji untuk melihat daftar seluruh slip gaji yang sudah dibayarkan Admin khusus untuk akun Anda. Demi privasi, sistem hanya menampilkan slip milik Anda dan tidak mengizinkan melihat slip gaji petugas lain.',
+      },
+      {
+        title: 'Periksa Rincian Hari Memenuhi Syarat & Tarif Harian',
+        detail:
+          'Pada setiap baris atau kartu riwayat slip gaji, cek periode tanggal kerja, jumlah hari absensi yang memenuhi syarat, tarif harian yang diterapkan, bonus/potongan bila ada, serta total nominal bersih yang diterima.',
+      },
+      {
+        title: 'Buka atau Cetak Nota Pembayaran Gaji Online',
+        detail:
+          'Klik tombol Lihat Nota / Slip Online untuk membuka tampilan nota pembayaran resmi (/g/...) atau mencetak bukti slip gaji pribadi Anda.',
+      },
+    ],
+    tips: [
+      'Jika ada hari kerja yang tidak masuk hitungan gaji, periksa status lokasi dan jam masuk Anda pada tab Riwayat Saya di menu Absensi.',
     ],
   },
   {
     id: 'kelola-petugas',
-    order: '08',
     title: 'Mengatur Username & Hak Akses Petugas',
-    summary: 'Buat akun login terpisah untuk Admin, Kasir, dan Teknisi sesuai pembagian tugas.',
+    summary:
+      'Buat akun login terpisah untuk Admin, Kasir, dan Teknisi sesuai pembagian tugas operasional ISP.',
     roles: ['Admin'],
     targetKey: 'petugas',
     targetLabel: 'Buka Username Petugas',
     icon: UserCog,
     steps: [
       {
-        title: 'Buat Akun Username Petugas',
+        title: 'Buat Akun Username Petugas Baru',
         detail:
-          'Buka menu Username Petugas, isi Username (minimal 3 huruf/angka), Nama Lengkap, Password (minimal 6 karakter), lalu pilih Role: Admin, Kasir, atau Teknisi.',
+          'Buka menu Username Petugas, isi Username (minimal 3 karakter huruf/angka), Nama Lengkap, Password (minimal 6 karakter), lalu pilih Role: Admin, Kasir, atau Teknisi.',
       },
       {
-        title: 'Pahami Batasan Hak Akses Role',
+        title: 'Pahami Batasan Hak Akses Masing-Masing Role',
         detail:
-          'Admin memiliki akses penuh termasuk Keuangan, Laporan, Pengaturan ISP, tarif/pembayaran Gaji, serta ubah/hapus pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, Absensi, dan melihat slip gajinya sendiri. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi tanpa edit/hapus/ubah status), Absensi, dan melihat slip gajinya sendiri.',
+          'Admin memiliki akses penuh termasuk Keuangan, Laporan, Username Petugas, Pengaturan ISP, tarif/pembayaran Gaji, dan ubah/hapus pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, Absensi, dan melihat slip gajinya sendiri. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi WA tanpa edit/hapus/ubah status), Absensi, dan melihat slip gajinya sendiri.',
       },
       {
-        title: 'Ganti Sandi atau Hapus Akun Staf',
+        title: 'Lihat Sandi, Ganti Sandi, atau Hapus Akun Staf',
         detail:
-          'Gunakan tombol ubah kata sandi pada daftar akun bila petugas lupa sandi, atau hapus akun jika petugas sudah tidak bertugas.',
+          'Gunakan tombol lihat sandi atau Ganti Sandi pada daftar akun bila petugas lupa kata sandi, dan gunakan hapus akun jika petugas sudah tidak aktif bertugas.',
       },
     ],
     tips: [
-      'Petugas cukup login menggunakan Username & Password tersebut di halaman masuk setelah perangkat terhubung ke workspace ISP.',
+      'Petugas cukup login menggunakan Username & Password tersebut setelah perangkat terhubung ke ruang kerja ISP via akun Google.',
     ],
   },
   {
-    id: 'keuangan-laporan',
-    order: '09',
-    title: 'Mencatat Uang Masuk, Uang Keluar & Cek Laporan',
-    summary: 'Kelola pemasukan tambahan, pengeluaran operasional, pembayaran gaji, dan mutasi kas ISP.',
+    id: 'keuangan-kelola',
+    title: 'Mencatat Uang Masuk, Uang Keluar & Mutasi Kas',
+    summary:
+      'Kelola pemasukan tambahan, pengeluaran operasional, pembayaran gaji otomatis, dan buku mutasi kas ISP.',
     roles: ['Admin'],
     targetKey: 'keuangan',
     targetLabel: 'Buka Keuangan',
     icon: Wallet,
     steps: [
       {
-        title: 'Catat Uang Masuk & Uang Keluar di Menu Keuangan',
+        title: 'Catat Uang Masuk & Uang Keluar di Form Arus Kas',
         detail:
-          'Masuk ke menu Keuangan, pilih tab Uang Masuk (misal pasang baru PSB, penjualan router/perangkat, tambah modal) atau Uang Keluar (sewa upstream, kabel, listrik, gaji), isi nominal dan metode pembayaran lalu simpan ke Buku Kas.',
+          'Buka menu Keuangan, pilih tab Uang Masuk (misalnya biaya pasang baru PSB, penjualan router/perangkat, atau tambah modal) atau Uang Keluar (sewa upstream/bandwidth, kabel, listrik, gaji). Pilih kategori, metode pembayaran, nominal, lalu simpan ke Buku Kas.',
       },
       {
-        title: 'Pantau Buku Kas & Mutasi Keuangan',
+        title: 'Pantau Ringkasan Saldo & Buku Kas Kronologis',
         detail:
-          'Gunakan filter Semua, Kas Masuk, atau Uang Keluar serta kolom pencarian mutasi untuk meninjau arus kas secara kronologis pada periode yang dipilih.',
+          'Pilih periode bulan di bagian atas untuk melihat total Pemasukan Tagihan, Uang Masuk Tambahan, Total Uang Keluar, dan Saldo Kas Bersih. Gunakan filter Semua, Kas Masuk, atau Uang Keluar serta kolom pencarian untuk meninjau mutasi.',
       },
       {
-        title: 'Periksa Rekap Setoran di Menu Laporan',
+        title: 'Ekspor Laporan Keuangan ke Excel',
         detail:
-          'Buka menu Laporan untuk melihat Rekap Setoran per Petugas (berguna saat kasir menyetor uang tunai tagihan) serta Rincian per Metode & Rekening Pembayaran.',
+          'Gunakan tombol ekspor pada halaman Keuangan jika membutuhkan arsip buku kas bulanan dalam format Excel untuk pembukuan internal ISP.',
       },
     ],
     tips: [
-      'Membiasakan input uang masuk dan uang keluar setiap hari membuat perhitungan saldo bersih di Dashboard dan Keuangan selalu akurat.',
+      'Setiap pembayaran gaji melalui menu Gaji otomatis masuk sebagai entri Uang Keluar pada periode bulan terkait sehingga tidak perlu dicatat dua kali.',
     ],
   },
   {
     id: 'laporan-detail',
-    order: '10',
     title: 'Audit Setoran Kasir & Rincian Rekening di Laporan',
-    summary: 'Cocokkan uang tunai yang dibawa petugas dengan mutasi transfer bank serta QRIS.',
+    summary:
+      'Cocokkan uang tunai yang dibawa petugas dengan mutasi transfer bank serta transaksi QRIS per bulan.',
     roles: ['Admin'],
     targetKey: 'laporan',
     targetLabel: 'Buka Laporan',
     icon: BarChart3,
     steps: [
       {
-        title: 'Buka Menu Laporan & Pilih Bulan',
+        title: 'Buka Menu Laporan & Pilih Bulan Audit',
         detail:
-          'Pilih periode bulan yang ingin diaudit di bagian atas halaman Laporan.',
+          'Masuk ke menu Laporan lalu tentukan bulan yang ingin diperiksa pada pemilih periode di bagian atas halaman.',
       },
       {
-        title: 'Cek Rekap Setoran per Petugas',
+        title: 'Periksa Rekap Setoran per Petugas',
         detail:
-          'Lihat total transaksi yang diinput masing-masing petugas dan cocokkan nominal tunai yang diterima kasir dengan uang fisik saat tutup kas.',
+          'Tinjau jumlah transaksi dan nominal yang diterima masing-masing petugas (Tunai, Transfer, QRIS) untuk mencocokkan uang tunai fisik saat serah terima setoran kasir.',
       },
       {
-        title: 'Cek Rincian per Metode & Rekening',
+        title: 'Cocokkan Rincian per Metode & Rekening Bank',
         detail:
-          'Bandingkan total nominal Transfer per bank dan QRIS dengan mutasi rekening bank ISP Anda.',
+          'Bandingkan total Transfer per rekening bank serta QRIS dengan mutasi rekening bank ISP Anda sebelum melakukan tutup buku bulanan.',
       },
     ],
     tips: [
-      'Jika ada kesalahan input pembayaran oleh kasir, Admin dapat meninjau detail transaksi di menu Pembayaran atau Buku Kas.',
+      'Bila ditemukan salah input nominal atau metode bayar oleh petugas, Admin dapat mengecek dan menghapus transaksi keliru di menu Pembayaran lalu menginput ulang.',
     ],
   },
 ];
@@ -408,15 +557,26 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
   allowedNavKeys,
   onNavigate,
 }) => {
-  const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+  const isAdmin = userRole === 'Admin';
+  const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>(isAdmin ? 'ALL' : userRole);
   const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState<string>(GUIDE_SECTIONS[0].id);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [showAll, setShowAll] = useState(false);
+
+  // Enforce strict role scoping for non-Admin users whenever role changes
+  useEffect(() => {
+    setRoleFilter(isAdmin ? 'ALL' : userRole);
+  }, [isAdmin, userRole]);
+
+  const roleAccessibleSections = useMemo(() => {
+    if (isAdmin) return GUIDE_SECTIONS;
+    return GUIDE_SECTIONS.filter((sec) => sec.roles.includes(userRole));
+  }, [isAdmin, userRole]);
 
   const filteredSections = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return GUIDE_SECTIONS.filter((sec) => {
-      if (roleFilter !== 'ALL' && !sec.roles.includes(roleFilter)) {
+    return roleAccessibleSections.filter((sec) => {
+      if (isAdmin && roleFilter !== 'ALL' && !sec.roles.includes(roleFilter)) {
         return false;
       }
       if (!q) return true;
@@ -427,7 +587,7 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
       const inTips = sec.tips.some((t) => t.toLowerCase().includes(q));
       return inTitle || inSteps || inTips;
     });
-  }, [roleFilter, search]);
+  }, [roleAccessibleSections, isAdmin, roleFilter, search]);
 
   const activeSection = useMemo(() => {
     if (filteredSections.length === 0) return null;
@@ -439,7 +599,13 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
     return activeSection ? [activeSection] : [];
   }, [showAll, search, filteredSections, activeSection]);
 
+  const workflowRole: UserRole =
+    isAdmin && roleFilter !== 'ALL' ? roleFilter : userRole;
+  const activeWorkflow = WORKFLOW_BY_ROLE[workflowRole];
+
   const canOpenTarget = (key: PanduanTargetKey) => allowedNavKeys.includes(key);
+
+  const getOrderLabel = (idx: number) => String(idx + 1).padStart(2, '0');
 
   return (
     <div className="space-y-6">
@@ -447,11 +613,13 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-balance">
-            Panduan Penggunaan Aplikasi
+            {isAdmin ? 'Panduan Lengkap Penggunaan Aplikasi' : `Panduan Aplikasi Role ${userRole}`}
           </h2>
           <p className="text-xs text-[var(--text-muted)] mt-1">
-            Langkah operasional {ispNama || 'Bilink.net Pro'} · Role aktif: {userRole} ·{' '}
-            {filteredSections.length} topik panduan
+            {isAdmin
+              ? `Panduan lengkap seluruh fitur ${ispNama || 'Bilink.net Pro'} (Admin, Kasir & Teknisi)`
+              : `Panduan operasional khusus ${userRole} · ${ispNama || 'Bilink.net Pro'}`}{' '}
+            · {filteredSections.length} topik panduan
           </p>
         </div>
 
@@ -459,25 +627,33 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
           <button
             type="button"
             onClick={() => setShowAll((prev) => !prev)}
-            className="px-3 py-2 rounded-lg border app-surface text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] transition-colors whitespace-nowrap shrink-0"
+            className="px-3 py-2 rounded-lg border app-surface text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {showAll ? 'Tampilan Per Topik' : 'Tampilkan Semua Topik'}
           </button>
         </div>
       </div>
 
-      {/* Quick 4-step workflow */}
+      {/* Quick 4-step workflow tailored to the active/selected role */}
       <section className="app-surface border rounded-xl p-4 sm:p-5">
         <div className="flex items-center justify-between gap-3 mb-4">
           <div>
-            <h3 className="text-sm font-bold">Alur Kerja Harian Utama</h3>
+            <h3 className="text-sm font-bold">
+              {isAdmin && roleFilter === 'ALL'
+                ? 'Alur Kerja Utama Aplikasi'
+                : `Alur Kerja Harian ${workflowRole}`}
+            </h3>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Urutan singkat dari persiapan awal hingga penagihan dan cetak struk.
+              {workflowRole === 'Teknisi'
+                ? 'Urutan tugas lapangan teknisi dari absen masuk, cek rute pelanggan, hingga slip gaji.'
+                : workflowRole === 'Kasir'
+                ? 'Urutan tugas kasir dari absen masuk, penagihan WhatsApp, hingga cetak struk dan absen pulang.'
+                : 'Urutan singkat dari persiapan awal, kelola pelanggan, penagihan, hingga keuangan dan gaji.'}
             </p>
           </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {QUICK_WORKFLOW.map((item) => {
+          {activeWorkflow.map((item) => {
             const accessible = canOpenTarget(item.targetKey);
             return (
               <div
@@ -502,7 +678,7 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate(item.targetKey)}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline w-fit mt-1 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline w-fit mt-1 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Buka menu <ArrowRight className="w-3 h-3" />
                   </button>
@@ -513,24 +689,30 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
         </div>
       </section>
 
-      {/* Filter & Search bar */}
+      {/* Filter & Search bar (role filter shown ONLY to Admin) */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 rounded-lg border app-surface-muted overflow-x-auto">
-          {(['ALL', 'Admin', 'Kasir', 'Teknisi'] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRoleFilter(r)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                roleFilter === r
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {r === 'ALL' ? 'Semua Role' : r}
-            </button>
-          ))}
-        </div>
+        {isAdmin ? (
+          <div className="flex items-center gap-1 p-1 rounded-lg border app-surface-muted overflow-x-auto">
+            {(['ALL', 'Admin', 'Kasir', 'Teknisi'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRoleFilter(r)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  roleFilter === r
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {r === 'ALL' ? 'Semua Role (Lengkap)' : `Role ${r}`}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs font-medium text-[var(--text-secondary)]">
+            Menampilkan panduan khusus menu <span className="font-bold text-[var(--text-primary)]">{userRole}</span>
+          </div>
+        )}
 
         <div className="relative w-full md:w-80">
           <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -538,7 +720,11 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari langkah (contoh: bluetooth, WA, isolir)..."
+            placeholder={
+              userRole === 'Teknisi'
+                ? 'Cari langkah (contoh: peta, absensi, slip gaji)...'
+                : 'Cari langkah (contoh: bluetooth, WA, gaji, kas)...'
+            }
             className="w-full pl-8 pr-3 py-2 rounded-lg border app-surface text-xs"
           />
         </div>
@@ -550,15 +736,17 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
           <BookOpen className="w-8 h-8 text-[var(--text-muted)] mx-auto mb-2" />
           <h3 className="text-sm font-bold">Panduan tidak ditemukan</h3>
           <p className="text-xs text-[var(--text-muted)] mt-1">
-            Coba kata kunci lain atau ubah filter role ke Semua Role.
+            {isAdmin
+              ? 'Coba kata kunci lain atau ubah filter role ke Semua Role (Lengkap).'
+              : `Coba kata kunci lain yang sesuai dengan menu role ${userRole}.`}
           </p>
           <button
             type="button"
             onClick={() => {
               setSearch('');
-              setRoleFilter('ALL');
+              if (isAdmin) setRoleFilter('ALL');
             }}
-            className="mt-4 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors"
+            className="mt-4 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors cursor-pointer"
           >
             Reset Pencarian
           </button>
@@ -574,8 +762,9 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
               </span>
             </div>
             <nav className="divide-y divide-[var(--border-hairline)]">
-              {filteredSections.map((sec) => {
+              {filteredSections.map((sec, idx) => {
                 const Icon = sec.icon;
+                const orderLabel = getOrderLabel(idx);
                 const isSelected = !showAll && !search.trim() && activeSection?.id === sec.id;
                 return (
                   <button
@@ -585,7 +774,7 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
                       setSelectedId(sec.id);
                       setShowAll(false);
                     }}
-                    className={`w-full text-left px-4 py-3 flex items-start gap-3 transition-colors ${
+                    className={`w-full text-left px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-emerald-600/10 text-emerald-700 dark:text-emerald-300'
                         : 'hover:bg-[var(--bg-surface-muted)]/60 text-[var(--text-primary)]'
@@ -594,9 +783,11 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
                     <Icon className="w-4 h-4 mt-0.5 shrink-0 text-[var(--text-muted)]" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
-                        <span>{sec.order}</span>
+                        <span>{orderLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-sans truncate">{sec.roles.join(', ')}</span>
+                        <span className="font-sans truncate">
+                          {isAdmin ? sec.roles.join(', ') : userRole}
+                        </span>
                       </div>
                       <div className="text-xs font-semibold mt-0.5 leading-snug">{sec.title}</div>
                     </div>
@@ -611,6 +802,8 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
             {displayedSections.map((sec) => {
               const Icon = sec.icon;
               const accessible = canOpenTarget(sec.targetKey);
+              const idxInList = filteredSections.findIndex((s) => s.id === sec.id);
+              const orderLabel = getOrderLabel(idxInList >= 0 ? idxInList : 0);
               return (
                 <article
                   key={sec.id}
@@ -620,10 +813,10 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
                         <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
-                          Bagian {sec.order}
+                          Bagian {orderLabel}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>Akses: {sec.roles.join(' / ')}</span>
+                        <span>Akses: {isAdmin ? sec.roles.join(' / ') : userRole}</span>
                       </div>
                       <h3 className="text-base sm:text-lg font-bold flex items-center gap-2 text-balance">
                         <Icon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -638,7 +831,7 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate(sec.targetKey)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 self-start cursor-pointer"
                       >
                         <span>{sec.targetLabel}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
