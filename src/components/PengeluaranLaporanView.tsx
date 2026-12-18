@@ -8,12 +8,21 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { createPengeluaranDoc, deletePengeluaranDoc } from '../services/firestoreService.ts';
+import {
+  createPemasukanDoc,
+  createPengeluaranDoc,
+  deletePemasukanDoc,
+  deletePengeluaranDoc,
+} from '../services/firestoreService.ts';
 import {
   buildExpenseVoiceText,
+  buildPemasukanVoiceText,
   markExpensePending,
+  markPemasukanPending,
   speakExpenseAnnouncement,
+  speakPemasukanAnnouncement,
   unmarkExpensePending,
+  unmarkPemasukanPending,
   unlockAudioPlayback,
 } from '../utils/aiVoice.ts';
 import {
@@ -24,7 +33,14 @@ import {
   parseBankList,
 } from '../utils/format.ts';
 import { exportLaporanRekapExcel } from '../utils/sheetExport.ts';
-import type { Pelanggan, Pembayaran, Pengeluaran, SettingsMap } from '../types.ts';
+import type {
+  PaymentMethod,
+  Pelanggan,
+  Pembayaran,
+  Pemasukan,
+  Pengeluaran,
+  SettingsMap,
+} from '../types.ts';
 
 interface PengeluaranLaporanViewProps {
   ownerUid: string;
@@ -33,9 +49,18 @@ interface PengeluaranLaporanViewProps {
   onBulanChange: (bulan: string) => void;
   allExpenses: Pengeluaran[];
   allTransactions: Pembayaran[];
+  allPemasukan?: Pemasukan[];
   customers?: Pelanggan[];
   settings?: Partial<SettingsMap>;
 }
+
+const INCOME_CATEGORIES = [
+  'Pasang Baru (PSB)',
+  'Penjualan Perangkat',
+  'Tambah Modal',
+  'Jasa Instalasi / Maintenance',
+  'Pemasukan Lainnya',
+] as const;
 
 const EXPENSE_CATEGORIES = [
   'Bandwidth Upstream',
@@ -47,15 +72,17 @@ const EXPENSE_CATEGORIES = [
 
 type LedgerFilter = 'ALL' | 'KELUAR' | 'MASUK';
 type PeriodFilterMode = 'tanggal' | 'bulan' | 'tahun';
+type CashEntryMode = 'masuk' | 'keluar';
 
 interface PaymentChannelBreakdown {
   key: string;
   label: string;
   sublabel: string;
-  kind: 'cash' | 'transfer' | 'qris';
+  kind: 'cash' | 'transfer' | 'qris' | 'extra';
   jumlah_trx: number;
   total: number;
   transactions: Pembayaran[];
+  incomes: Pemasukan[];
 }
 
 function parseBankTujuanParts(raw: string): { bankName: string; accountInfo: string } {
@@ -80,13 +107,22 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   onBulanChange,
   allExpenses,
   allTransactions,
+  allPemasukan = [],
   customers = [],
   settings,
 }) => {
+  const [cashEntryMode, setCashEntryMode] = useState<CashEntryMode>('masuk');
   const [tanggal, setTanggal] = useState(getTodayDate());
   const [kategori, setKategori] = useState<string>('Bandwidth Upstream');
   const [keterangan, setKeterangan] = useState('');
   const [nominal, setNominal] = useState(0);
+
+  const [inTanggal, setInTanggal] = useState(getTodayDate());
+  const [inKategori, setInKategori] = useState<string>(INCOME_CATEGORIES[0]);
+  const [inMetode, setInMetode] = useState<PaymentMethod>('Tunai');
+  const [inKeterangan, setInKeterangan] = useState('');
+  const [inNominal, setInNominal] = useState(0);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>('ALL');
@@ -113,10 +149,13 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     for (const e of allExpenses) {
       if (/^\d{4}/.test(e.Tanggal)) yearSet.add(e.Tanggal.slice(0, 4));
     }
+    for (const inc of allPemasukan) {
+      if (/^\d{4}/.test(inc.Tanggal)) yearSet.add(inc.Tanggal.slice(0, 4));
+    }
     return Array.from(yearSet)
       .filter((y) => /^\d{4}$/.test(y))
       .sort((a, b) => b.localeCompare(a));
-  }, [allTransactions, allExpenses, bulan, filterYear]);
+  }, [allTransactions, allExpenses, allPemasukan, bulan, filterYear]);
 
   const periodLabel = useMemo(() => {
     if (periodMode === 'tanggal') return formatShortDateId(filterDate) || filterDate;
@@ -139,6 +178,16 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     }
     return allExpenses.filter((e) => e.Tanggal.slice(0, 7) === bulan);
   }, [allExpenses, periodMode, filterDate, filterYear, bulan]);
+
+  const pemasukanTambahan = useMemo(() => {
+    if (periodMode === 'tanggal') {
+      return allPemasukan.filter((m) => m.Tanggal === filterDate);
+    }
+    if (periodMode === 'tahun') {
+      return allPemasukan.filter((m) => m.Tanggal.slice(0, 4) === filterYear);
+    }
+    return allPemasukan.filter((m) => m.Tanggal.slice(0, 7) === bulan);
+  }, [allPemasukan, periodMode, filterDate, filterYear, bulan]);
 
   const transaksi = useMemo(() => {
     if (periodMode === 'tanggal') {
@@ -209,6 +258,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       jumlah_trx: 0,
       total: 0,
       transactions: [],
+      incomes: [],
     });
 
     const bankNameCount = new Map<string, number>();
@@ -232,6 +282,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         jumlah_trx: 0,
         total: 0,
         transactions: [],
+        incomes: [],
       });
     }
 
@@ -244,14 +295,16 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         jumlah_trx: 0,
         total: 0,
         transactions: [],
+        incomes: [],
       });
     }
 
-    let totalPemasukan = 0;
+    let totalPemasukanTagihan = 0;
+    let totalPemasukanTambahan = 0;
 
     for (const t of transaksi) {
       const nom = Number(t.Nominal_Bayar) || 0;
-      totalPemasukan += nom;
+      totalPemasukanTagihan += nom;
 
       const pKey = t.Petugas_Penerima || 'Lainnya';
       const curP = petugasMap.get(pKey) || { petugas: pKey, jumlah_trx: 0, total: 0 };
@@ -281,6 +334,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
             jumlah_trx: 0,
             total: 0,
             transactions: [],
+            incomes: [],
           };
           channelMap.set('QRIS', entry);
         }
@@ -302,6 +356,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
               jumlah_trx: 0,
               total: 0,
               transactions: [],
+              incomes: [],
             };
             channelMap.set(otherKey, entry);
           }
@@ -331,6 +386,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
               jumlah_trx: 0,
               total: 0,
               transactions: [],
+              incomes: [],
             };
             channelMap.set(exactKey, entry);
           }
@@ -340,6 +396,38 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         }
       }
     }
+
+    if (pemasukanTambahan.length > 0) {
+      const extraChannel: PaymentChannelBreakdown = {
+        key: 'PEMASUKAN_TAMBAHAN',
+        label: 'Uang Masuk Tambahan (Non-Tagihan)',
+        sublabel: 'Pasang baru, penjualan perangkat, tambah modal, dll.',
+        kind: 'extra',
+        jumlah_trx: 0,
+        total: 0,
+        transactions: [],
+        incomes: [],
+      };
+      for (const inc of pemasukanTambahan) {
+        const nom = Number(inc.Nominal) || 0;
+        totalPemasukanTambahan += nom;
+        extraChannel.jumlah_trx += 1;
+        extraChannel.total += nom;
+        extraChannel.incomes.push(inc);
+
+        const mKey = inc.Metode_Bayar || 'Tunai';
+        const curM = metodeMap.get(mKey) || { metode: mKey, jumlah_trx: 0, total: 0 };
+        curM.jumlah_trx += 1;
+        curM.total += nom;
+        metodeMap.set(mKey, curM);
+      }
+      extraChannel.incomes.sort(
+        (a, b) => b.Tanggal.localeCompare(a.Tanggal) || b.ID_Pemasukan.localeCompare(a.ID_Pemasukan)
+      );
+      channelMap.set('PEMASUKAN_TAMBAHAN', extraChannel);
+    }
+
+    const totalPemasukan = totalPemasukanTagihan + totalPemasukanTambahan;
 
     let totalPengeluaran = 0;
     for (const exp of expenses) {
@@ -375,16 +463,19 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       perChannel,
       perKategori: Array.from(kategoriMap.values()).sort((a, b) => b.total - a.total),
       totalPemasukan,
+      totalPemasukanTagihan,
+      totalPemasukanTambahan,
       totalPengeluaran,
       labaBersih: totalPemasukan - totalPengeluaran,
     };
-  }, [bulan, transaksi, expenses, configuredBanks, settings?.QRIS_DISPLAY_ENABLED]);
+  }, [bulan, transaksi, pemasukanTambahan, expenses, configuredBanks, settings?.QRIS_DISPLAY_ENABLED]);
 
   const ledgerRows = useMemo(() => {
     type LedgerEntry = {
       id: string;
       tanggal: string;
       jenis: 'MASUK' | 'KELUAR';
+      entryType: 'pembayaran' | 'pemasukan' | 'pengeluaran';
       judul: string;
       subjudul: string;
       nominal: number;
@@ -401,10 +492,24 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
           id: t.ID_Transaksi,
           tanggal: t.Tanggal_Bayar,
           jenis: 'MASUK',
+          entryType: 'pembayaran',
           judul: `Tagihan ${t.Nama_Pelanggan} · ${formatBulanLabel(t.Bulan_Tagihan)}`,
           subjudul: `${t.Metode_Bayar}${t.Bank_Tujuan ? ` (${t.Bank_Tujuan})` : ''} · Petugas: ${t.Petugas_Penerima}${isCrossMonth ? ' · Lintas bulan' : ''}`,
           nominal: Number(t.Nominal_Bayar) || 0,
           canDelete: false,
+        });
+      }
+
+      for (const inc of pemasukanTambahan) {
+        items.push({
+          id: inc.ID_Pemasukan,
+          tanggal: inc.Tanggal,
+          jenis: 'MASUK',
+          entryType: 'pemasukan',
+          judul: inc.Kategori,
+          subjudul: `${inc.Keterangan} · ${inc.Metode_Bayar}`,
+          nominal: Number(inc.Nominal) || 0,
+          canDelete: true,
         });
       }
     }
@@ -415,6 +520,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
           id: exp.ID_Pengeluaran,
           tanggal: exp.Tanggal,
           jenis: 'KELUAR',
+          entryType: 'pengeluaran',
           judul: exp.Kategori,
           subjudul: exp.Keterangan,
           nominal: Number(exp.Nominal) || 0,
@@ -433,7 +539,47 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
         row.judul.toLowerCase().includes(q) ||
         row.subjudul.toLowerCase().includes(q)
     );
-  }, [transaksi, expenses, ledgerFilter, ledgerSearch]);
+  }, [transaksi, pemasukanTambahan, expenses, ledgerFilter, ledgerSearch]);
+
+  const handleAddIncome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inKeterangan.trim() || inNominal <= 0) return;
+    const cleanKet = inKeterangan.trim();
+    unlockAudioPlayback();
+    markPemasukanPending(inTanggal, inKategori, inNominal);
+    setSaving(true);
+    setError('');
+    try {
+      await createPemasukanDoc(ownerUid, allPemasukan, {
+        Tanggal: inTanggal,
+        Kategori: inKategori,
+        Keterangan: cleanKet,
+        Metode_Bayar: inMetode,
+        Nominal: inNominal,
+      });
+      if (settings?.AI_VOICE_ENABLED !== 'false') {
+        const text = buildPemasukanVoiceText({
+          kategori: inKategori,
+          keterangan: cleanKet,
+          nominal: inNominal,
+          metodeBayar: inMetode,
+          isRemote: false,
+        });
+        void speakPemasukanAnnouncement(
+          text,
+          settings?.AI_VOICE_NAME || 'Kore',
+          settings?.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+        );
+      }
+      setInKeterangan('');
+      setInNominal(0);
+    } catch (err) {
+      unmarkPemasukanPending(inTanggal, inKategori, inNominal);
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -473,10 +619,17 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     }
   };
 
-  const handleDeleteExpense = async (id: string) => {
+  const handleDeleteLedgerRow = async (
+    id: string,
+    entryType: 'pembayaran' | 'pemasukan' | 'pengeluaran'
+  ) => {
     setError('');
     try {
-      await deletePengeluaranDoc(ownerUid, id);
+      if (entryType === 'pemasukan') {
+        await deletePemasukanDoc(ownerUid, id);
+      } else if (entryType === 'pengeluaran') {
+        await deletePengeluaranDoc(ownerUid, id);
+      }
     } catch (err) {
       setError((err as Error).message);
     }
@@ -580,7 +733,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                 })),
                 transaksi,
                 expenses,
-                mode === 'keuangan' ? 'Keuangan_Kas' : 'Laporan_Tagihan'
+                mode === 'keuangan' ? 'Keuangan_Kas' : 'Laporan_Tagihan',
+                pemasukanTambahan
               )
             }
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -603,20 +757,23 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="p-5 rounded-xl border app-surface">
               <div className="text-xs font-medium text-[var(--text-muted)]">
-                Kas Masuk (Tanggal Bayar)
+                Uang Masuk (Tagihan &amp; Kas Masuk)
               </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                 {formatRupiah(laporan.totalPemasukan)}
               </div>
               <div className="mt-2 text-xs text-[var(--text-secondary)]">
-                {transaksi.length} transaksi dibayar di periode ini
-                {crossMonthCount > 0 ? ` (${crossMonthCount} tagihan bulan lain)` : ''}
+                {transaksi.length} tagihan
+                {pemasukanTambahan.length > 0
+                  ? ` + ${pemasukanTambahan.length} uang masuk`
+                  : ''}
+                {crossMonthCount > 0 ? ` (${crossMonthCount} lintas bulan)` : ''}
               </div>
             </div>
 
             <div className="p-5 rounded-xl border app-surface">
               <div className="text-xs font-medium text-[var(--text-muted)]">
-                Kas Keluar (Operasional)
+                Uang Keluar (Pengeluaran &amp; Gaji)
               </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
                 {formatRupiah(laporan.totalPengeluaran)}
@@ -679,6 +836,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                       ? 'bg-emerald-500'
                       : ch.kind === 'qris'
                       ? 'bg-violet-500'
+                      : ch.kind === 'extra'
+                      ? 'bg-teal-500'
                       : 'bg-sky-500';
                   const isExpanded = expandedChannelKey === ch.key;
                   const q = channelSearch.trim().toLowerCase();
@@ -691,6 +850,16 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                             t.Petugas_Penerima.toLowerCase().includes(q)
                         )
                       : ch.transactions;
+                  const filteredIncomes =
+                    isExpanded && q
+                      ? ch.incomes.filter(
+                          (inc) =>
+                            inc.Kategori.toLowerCase().includes(q) ||
+                            inc.Keterangan.toLowerCase().includes(q) ||
+                            inc.ID_Pemasukan.toLowerCase().includes(q)
+                        )
+                      : ch.incomes;
+                  const totalItemsInChannel = ch.transactions.length + ch.incomes.length;
 
                   return (
                     <div
@@ -739,24 +908,24 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
 
                       {isExpanded && (
                         <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-[var(--border-hairline)]">
-                          {ch.transactions.length > 5 && (
+                          {totalItemsInChannel > 5 && (
                             <div className="relative">
                               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                               <input
                                 type="text"
                                 value={channelSearch}
                                 onChange={(e) => setChannelSearch(e.target.value)}
-                                placeholder={`Cari pelanggan di ${ch.label}...`}
+                                placeholder={`Cari di ${ch.label}...`}
                                 className="w-full pl-8 pr-3 py-1.5 rounded-lg border app-surface text-[11px]"
                               />
                             </div>
                           )}
 
-                          {filteredTx.length === 0 ? (
+                          {filteredTx.length === 0 && filteredIncomes.length === 0 ? (
                             <div className="py-3 text-center text-[11px] text-[var(--text-muted)]">
-                              {ch.transactions.length === 0
-                                ? 'Belum ada pelanggan yang membayar melalui metode ini pada periode ini.'
-                                : 'Tidak ada nama pelanggan yang cocok dengan pencarian.'}
+                              {totalItemsInChannel === 0
+                                ? 'Belum ada pemasukan melalui metode ini pada periode ini.'
+                                : 'Tidak ada data yang cocok dengan pencarian.'}
                             </div>
                           ) : (
                             <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border-hairline)]">
@@ -789,6 +958,28 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                   </div>
                                 </div>
                               ))}
+                              {filteredIncomes.map((inc) => (
+                                <div
+                                  key={inc.ID_Pemasukan}
+                                  className="py-2 flex items-start justify-between gap-3 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-semibold truncate">{inc.Kategori}</div>
+                                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                      {formatShortDateId(inc.Tanggal)} · {inc.Metode_Bayar} ·{' '}
+                                      {inc.Keterangan}
+                                    </div>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <div className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                                      {formatRupiah(inc.Nominal)}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                                      {inc.ID_Pemasukan}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -800,7 +991,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
 
               <div className="pt-2 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
                 <span className="text-[var(--text-muted)]">
-                  Total Pemasukan ({transaksi.length} transaksi)
+                  Total Pemasukan ({transaksi.length + pemasukanTambahan.length} transaksi)
                 </span>
                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                   {formatRupiah(laporan.totalPemasukan)}
@@ -854,76 +1045,175 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
             </div>
           </div>
 
-          {/* Expense Entry Form + Unified Cash Ledger */}
+          {/* Cashflow Entry Form (Uang Masuk & Uang Keluar) + Unified Cash Ledger */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <form
-              onSubmit={handleAddExpense}
-              className="lg:col-span-4 p-5 rounded-xl border app-surface space-y-3.5 h-fit"
-            >
-              <div>
-                <h3 className="text-sm font-bold">Catat Pengeluaran Operasional</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Otomatis mengurangi saldo bersih periode berjalan
-                </p>
-              </div>
-              <div className="text-xs space-y-3">
+            <div className="lg:col-span-4 p-5 rounded-xl border app-surface space-y-4 h-fit">
+              <div className="space-y-2.5">
                 <div>
-                  <label className="block font-medium mb-1">Tanggal</label>
-                  <input
-                    type="date"
-                    value={tanggal}
-                    onChange={(e) => setTanggal(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
-                  />
+                  <h3 className="text-sm font-bold">Catat Arus Kas</h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Pilih Uang Masuk atau Uang Keluar untuk mencatat mutasi non-tagihan
+                  </p>
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Kategori Biaya</label>
-                  <select
-                    value={kategori}
-                    onChange={(e) => setKategori(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg border app-surface-muted text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setCashEntryMode('masuk')}
+                    className={`py-1.5 px-2.5 rounded-md font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      cashEntryMode === 'masuk'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
                   >
-                    {EXPENSE_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+                    <ArrowDownLeft className="w-3.5 h-3.5" />
+                    <span>Uang Masuk</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCashEntryMode('keluar')}
+                    className={`py-1.5 px-2.5 rounded-md font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      cashEntryMode === 'keluar'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <span>Uang Keluar</span>
+                  </button>
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">Keterangan</label>
-                  <input
-                    type="text"
-                    value={keterangan}
-                    onChange={(e) => setKeterangan(e.target.value)}
-                    required
-                    placeholder="Contoh: Pembelian ODP 16 port / Sewa upstream"
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium mb-1">Nominal (Rp)</label>
-                  <input
-                    type="number"
-                    value={nominal || ''}
-                    onChange={(e) => setNominal(Number(e.target.value))}
-                    required
-                    min={1}
-                    placeholder="150000"
-                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono font-bold"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{saving ? 'Menyimpan...' : 'Simpan Pengeluaran'}</span>
-                </button>
               </div>
-            </form>
+
+              {cashEntryMode === 'masuk' ? (
+                <form onSubmit={handleAddIncome} className="text-xs space-y-3">
+                  <div>
+                    <label className="block font-medium mb-1">Tanggal</label>
+                    <input
+                      type="date"
+                      value={inTanggal}
+                      onChange={(e) => setInTanggal(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Kategori Uang Masuk</label>
+                    <select
+                      value={inKategori}
+                      onChange={(e) => setInKategori(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+                    >
+                      {INCOME_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Metode Penerimaan</label>
+                    <select
+                      value={inMetode}
+                      onChange={(e) => setInMetode(e.target.value as PaymentMethod)}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+                    >
+                      <option value="Tunai">Tunai (Cash)</option>
+                      <option value="Transfer Bank">Transfer Bank</option>
+                      <option value="QRIS">QRIS</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Keterangan</label>
+                    <input
+                      type="text"
+                      value={inKeterangan}
+                      onChange={(e) => setInKeterangan(e.target.value)}
+                      required
+                      placeholder="Contoh: Biaya pasang baru rumah Pak Budi / Penjualan ONT"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Nominal Masuk (Rp)</label>
+                    <input
+                      type="number"
+                      value={inNominal || ''}
+                      onChange={(e) => setInNominal(Number(e.target.value))}
+                      required
+                      min={1}
+                      placeholder="250000"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono font-bold"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{saving ? 'Menyimpan...' : 'Simpan Uang Masuk'}</span>
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleAddExpense} className="text-xs space-y-3">
+                  <div>
+                    <label className="block font-medium mb-1">Tanggal</label>
+                    <input
+                      type="date"
+                      value={tanggal}
+                      onChange={(e) => setTanggal(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Kategori Biaya</label>
+                    <select
+                      value={kategori}
+                      onChange={(e) => setKategori(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+                    >
+                      {EXPENSE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Keterangan</label>
+                    <input
+                      type="text"
+                      value={keterangan}
+                      onChange={(e) => setKeterangan(e.target.value)}
+                      required
+                      placeholder="Contoh: Pembelian ODP 16 port / Sewa upstream"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Nominal Keluar (Rp)</label>
+                    <input
+                      type="number"
+                      value={nominal || ''}
+                      onChange={(e) => setNominal(Number(e.target.value))}
+                      required
+                      min={1}
+                      placeholder="150000"
+                      className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono font-bold"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="w-full py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{saving ? 'Menyimpan...' : 'Simpan Uang Keluar'}</span>
+                  </button>
+                </form>
+              )}
+            </div>
 
             <div className="lg:col-span-8 p-5 rounded-xl border app-surface space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -947,7 +1237,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                             : 'text-[var(--text-secondary)]'
                         }`}
                       >
-                        {f === 'ALL' ? 'Semua' : f === 'MASUK' ? 'Kas Masuk' : 'Pengeluaran'}
+                        {f === 'ALL' ? 'Semua' : f === 'MASUK' ? 'Uang Masuk' : 'Uang Keluar'}
                       </button>
                     ))}
                   </div>
@@ -1021,9 +1311,13 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                           {row.canDelete ? (
                             <button
                               type="button"
-                              onClick={() => handleDeleteExpense(row.id)}
+                              onClick={() => void handleDeleteLedgerRow(row.id, row.entryType)}
                               className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer"
-                              title="Hapus Pengeluaran"
+                              title={
+                                row.entryType === 'pemasukan'
+                                  ? 'Hapus Uang Masuk'
+                                  : 'Hapus Uang Keluar'
+                              }
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1044,13 +1338,16 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="p-5 rounded-xl border app-surface">
               <div className="text-xs text-[var(--text-muted)]">
-                {periodMode === 'tanggal' ? 'Total Pemasukan Harian' : 'Total Pemasukan Tagihan'}
+                {periodMode === 'tanggal' ? 'Total Uang Masuk Harian' : 'Total Pemasukan & Kas Masuk'}
               </div>
               <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-emerald-500">
                 {formatRupiah(laporan.totalPemasukan)}
               </div>
               <div className="mt-2 text-xs text-[var(--text-secondary)]">
                 {transaksi.length} tagihan lunas
+                {pemasukanTambahan.length > 0
+                  ? ` + ${pemasukanTambahan.length} uang masuk`
+                  : ''}
                 {periodMode !== 'tanggal' && crossMonthCount > 0
                   ? ` (${crossMonthCount} dibayar di bulan lain)`
                   : ''}
@@ -1161,9 +1458,9 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                           <tr>
                             <td colSpan={3} className="pb-3 pt-1">
                               <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-muted)]/40 px-3 py-2">
-                                {row.transactions.length === 0 ? (
+                                {row.transactions.length === 0 && row.incomes.length === 0 ? (
                                   <div className="py-2 text-center text-[11px] text-[var(--text-muted)]">
-                                    Belum ada pelanggan yang membayar melalui metode ini pada periode ini.
+                                    Belum ada pemasukan melalui metode ini pada periode ini.
                                   </div>
                                 ) : (
                                   <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-hairline)]">
@@ -1192,6 +1489,25 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                         </div>
                                       );
                                     })}
+                                    {row.incomes.map((inc) => (
+                                      <div
+                                        key={inc.ID_Pemasukan}
+                                        className="py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="font-semibold truncate">
+                                            {inc.Kategori}
+                                          </div>
+                                          <div className="text-[10px] text-[var(--text-muted)] truncate">
+                                            {formatShortDateId(inc.Tanggal)} · {inc.Metode_Bayar} ·{' '}
+                                            {inc.Keterangan}
+                                          </div>
+                                        </div>
+                                        <span className="font-mono font-bold text-emerald-500 shrink-0">
+                                          {formatRupiah(inc.Nominal)}
+                                        </span>
+                                      </div>
+                                    ))}
                                   </div>
                                 )}
                               </div>

@@ -1,13 +1,16 @@
 import * as XLSX from 'xlsx';
-import type { AbsensiRecord, Pelanggan, Pembayaran, Pengeluaran } from '../types.ts';
+import type { AbsensiRecord, Pelanggan, Pembayaran, Pemasukan, Pengeluaran } from '../types.ts';
 
 export interface FiveSheetPayload {
   Users: Array<Record<string, unknown>>;
   Pelanggan: Array<Record<string, unknown>>;
   Pembayaran: Array<Record<string, unknown>>;
+  Pemasukan?: Array<Record<string, unknown>>;
   Pengeluaran: Array<Record<string, unknown>>;
   Pengaturan: Array<Record<string, unknown>>;
   Absensi?: Array<Record<string, unknown>>;
+  TarifGaji?: Array<Record<string, unknown>>;
+  Gaji?: Array<Record<string, unknown>>;
 }
 
 export interface FullAppBackupPayload {
@@ -18,8 +21,11 @@ export interface FullAppBackupPayload {
   sourceNamaIsp?: string;
   Pelanggan: Array<Record<string, unknown>>;
   Pembayaran: Array<Record<string, unknown>>;
+  Pemasukan?: Array<Record<string, unknown>>;
   Pengeluaran: Array<Record<string, unknown>>;
   Absensi: Array<Record<string, unknown>>;
+  TarifGaji?: Array<Record<string, unknown>>;
+  Gaji?: Array<Record<string, unknown>>;
   Pengaturan: Array<Record<string, unknown>>;
   Users: Array<Record<string, unknown>>;
 }
@@ -45,15 +51,23 @@ export function exportAllSheetsToExcel(data: FiveSheetPayload, filenamePrefix = 
   const sheetNames: Array<keyof FiveSheetPayload> = [
     'Pelanggan',
     'Pembayaran',
+    'Pemasukan',
     'Pengeluaran',
     'Absensi',
+    'TarifGaji',
+    'Gaji',
     'Pengaturan',
     'Users',
   ];
 
   for (const name of sheetNames) {
     const rawRows = data[name] || [];
-    if (name === 'Absensi' && !data.Absensi) continue;
+    if (
+      (name === 'Absensi' || name === 'Pemasukan' || name === 'TarifGaji' || name === 'Gaji') &&
+      !data[name]
+    ) {
+      continue;
+    }
     const rows = sanitizeRowsForExcel(rawRows);
     const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{}]);
     XLSX.utils.book_append_sheet(wb, ws, name);
@@ -155,12 +169,16 @@ export function exportLaporanRekapExcel(
   perMetode: Array<{ metode: string; jumlah_trx: number; total: number }>,
   transaksi: Pembayaran[],
   pengeluaran: Pengeluaran[],
-  filePrefix = 'Laporan_NetBill'
+  filePrefix = 'Laporan_NetBill',
+  pemasukanTambahan: Pemasukan[] = []
 ): void {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(perPetugas), 'Rekap_Petugas');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(perMetode), 'Rekap_Metode');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(transaksi), 'Detail_Pembayaran');
+  if (pemasukanTambahan.length > 0) {
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pemasukanTambahan), 'Detail_Uang_Masuk');
+  }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pengeluaran), 'Detail_Pengeluaran');
   XLSX.writeFile(wb, `${filePrefix}_${bulan}.xlsx`);
 }
@@ -201,8 +219,11 @@ export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheet
     'Users',
     'Pelanggan',
     'Pembayaran',
+    'Pemasukan',
     'Pengeluaran',
     'Absensi',
+    'TarifGaji',
+    'Gaji',
     'Pengaturan',
   ];
 
@@ -218,8 +239,11 @@ export async function parseExcelOrCsvFile(file: File): Promise<Partial<FiveSheet
       const first = rows[0];
       if ('ID_Pelanggan' in first && 'Paket_Internet' in first) payload.Pelanggan = rows;
       else if ('ID_Transaksi' in first && 'Bulan_Tagihan' in first) payload.Pembayaran = rows;
+      else if ('ID_Pemasukan' in first && 'Kategori' in first) payload.Pemasukan = rows;
       else if ('ID_Pengeluaran' in first && 'Kategori' in first) payload.Pengeluaran = rows;
       else if ('ID_Absensi' in first && 'Status_Kehadiran' in first) payload.Absensi = rows;
+      else if ('ID_Slip' in first && 'Total_Gaji' in first) payload.Gaji = rows;
+      else if ('ID_User' in first && 'Tarif_Harian' in first) payload.TarifGaji = rows;
       else if ('Key' in first && 'Value' in first) payload.Pengaturan = rows;
       else if ('Username' in first && 'Role' in first) payload.Users = rows;
     }
@@ -258,16 +282,22 @@ export async function parseAnyBackupFile(file: File): Promise<{
       sourceNamaIsp: typeof obj.sourceNamaIsp === 'string' ? obj.sourceNamaIsp : undefined,
       Pelanggan: asRecordArray(obj.Pelanggan ?? obj.pelanggan),
       Pembayaran: asRecordArray(obj.Pembayaran ?? obj.pembayaran),
+      Pemasukan: asRecordArray(obj.Pemasukan ?? obj.pemasukan),
       Pengeluaran: asRecordArray(obj.Pengeluaran ?? obj.pengeluaran),
       Absensi: asRecordArray(obj.Absensi ?? obj.absensi),
+      TarifGaji: asRecordArray(obj.TarifGaji ?? obj.tarifGaji),
+      Gaji: asRecordArray(obj.Gaji ?? obj.gaji),
       Pengaturan: asRecordArray(obj.Pengaturan ?? obj.pengaturan),
       Users: asRecordArray(obj.Users ?? obj.users ?? obj.Staff ?? obj.staff),
     };
     const total =
       payload.Pelanggan.length +
       payload.Pembayaran.length +
+      (payload.Pemasukan?.length || 0) +
       payload.Pengeluaran.length +
       payload.Absensi.length +
+      (payload.TarifGaji?.length || 0) +
+      (payload.Gaji?.length || 0) +
       payload.Pengaturan.length +
       payload.Users.length;
     if (total === 0) {
@@ -283,16 +313,22 @@ export async function parseAnyBackupFile(file: File): Promise<{
     exportedAt: '',
     Pelanggan: asRecordArray(parsedExcel.Pelanggan),
     Pembayaran: asRecordArray(parsedExcel.Pembayaran),
+    Pemasukan: asRecordArray(parsedExcel.Pemasukan),
     Pengeluaran: asRecordArray(parsedExcel.Pengeluaran),
     Absensi: asRecordArray(parsedExcel.Absensi),
+    TarifGaji: asRecordArray(parsedExcel.TarifGaji),
+    Gaji: asRecordArray(parsedExcel.Gaji),
     Pengaturan: asRecordArray(parsedExcel.Pengaturan),
     Users: asRecordArray(parsedExcel.Users),
   };
   const total =
     payload.Pelanggan.length +
     payload.Pembayaran.length +
+    (payload.Pemasukan?.length || 0) +
     payload.Pengeluaran.length +
     payload.Absensi.length +
+    (payload.TarifGaji?.length || 0) +
+    (payload.Gaji?.length || 0) +
     payload.Pengaturan.length +
     payload.Users.length;
   if (total === 0) {

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Banknote,
   BarChart3,
   BookOpen,
   Camera,
@@ -22,6 +23,7 @@ export type PanduanTargetKey =
   | 'tagihan'
   | 'pelanggan'
   | 'absensi'
+  | 'gaji'
   | 'petugas'
   | 'keuangan'
   | 'laporan'
@@ -268,18 +270,49 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Pilih status kehadiran (Hadir, Izin, atau Sakit), isi catatan bila diperlukan, lalu klik tombol Absen Masuk di awal shift dan Absen Pulang setelah selesai bekerja.',
       },
       {
-        title: 'Kelola Titik Kantor & Rekap (Khusus Admin)',
+        title: 'Kelola Titik Kantor, Pengingat AI & Auto-Off 23:59',
         detail:
-          'Admin dapat menetapkan koordinat kantor beserta radius toleransi absen, memeriksa foto kehadiran, serta mengubah status absensi jika ada koreksi.',
+          'Admin dapat menetapkan koordinat kantor, radius toleransi absen, dan durasi Notifikasi AI pengingat jam pulang. Jika petugas sudah absen masuk namun lupa absen pulang hingga tengah malam, sistem otomatis mencatat Auto-Off pukul 23:59.',
       },
     ],
     tips: [
       'Gunakan koneksi internet yang stabil dan aktifkan GPS akurasi tinggi pada ponsel saat petugas absen di lapangan.',
+      'Agar absensi dihitung memenuhi syarat penggajian harian, pastikan absen masuk dilakukan sesuai lokasi yang ditentukan Admin.',
+    ],
+  },
+  {
+    id: 'gaji-karyawan',
+    order: '07',
+    title: 'Pengaturan Tarif Gaji Harian & Slip Gaji Online',
+    summary: 'Hitung gaji otomatis berdasarkan absensi yang memenuhi syarat dan terbitkan nota pembayaran gaji online.',
+    roles: ['Admin', 'Kasir', 'Teknisi'],
+    targetKey: 'gaji',
+    targetLabel: 'Buka Menu Gaji',
+    icon: Banknote,
+    steps: [
+      {
+        title: 'Atur Tarif Gaji Harian (Khusus Admin)',
+        detail:
+          'Admin menentukan nominal gaji harian untuk masing-masing karyawan/petugas serta nomor WhatsApp penerima slip gaji pada tab Tarif Harian Petugas.',
+      },
+      {
+        title: 'Hitung & Bayar Gaji Berdasarkan Absensi Valid',
+        detail:
+          'Pilih petugas dan rentang tanggal periode. Sistem otomatis menandai absensi yang memenuhi syarat (absen masuk valid dan lokasi sesuai ketentuan Admin) serta belum pernah dibayarkan sebelumnya.',
+      },
+      {
+        title: 'Nota Pembayaran Gaji Online & Pencatatan Keuangan',
+        detail:
+          'Saat klik Bayar Gaji, slip gaji langsung tersimpan, muncul nota pembayaran online yang dapat dicetak atau dibagikan link-nya via WhatsApp, dan otomatis tercatat sebagai pengeluaran operasional di menu Keuangan.',
+      },
+    ],
+    tips: [
+      'Kasir dan Teknisi tetap dapat membuka menu Gaji untuk melihat slip gaji miliknya sendiri, namun tidak dapat membuka atau melihat slip gaji karyawan lain maupun mengubah tarif harian.',
     ],
   },
   {
     id: 'kelola-petugas',
-    order: '07',
+    order: '08',
     title: 'Mengatur Username & Hak Akses Petugas',
     summary: 'Buat akun login terpisah untuk Admin, Kasir, dan Teknisi sesuai pembagian tugas.',
     roles: ['Admin'],
@@ -295,7 +328,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Pahami Batasan Hak Akses Role',
         detail:
-          'Admin memiliki akses penuh termasuk Keuangan, Laporan, Pengaturan ISP, serta ubah/hapus dan ganti status pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, dan Absensi. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi tanpa edit/hapus/ubah status) dan Absensi.',
+          'Admin memiliki akses penuh termasuk Keuangan, Laporan, Pengaturan ISP, tarif/pembayaran Gaji, serta ubah/hapus pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, Absensi, dan melihat slip gajinya sendiri. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi tanpa edit/hapus/ubah status), Absensi, dan melihat slip gajinya sendiri.',
       },
       {
         title: 'Ganti Sandi atau Hapus Akun Staf',
@@ -309,23 +342,23 @@ const GUIDE_SECTIONS: GuideSection[] = [
   },
   {
     id: 'keuangan-laporan',
-    order: '08',
-    title: 'Mencatat Pengeluaran & Cek Laporan Keuangan',
-    summary: 'Kelola pengeluaran operasional ISP, mutasi kas, rekap setoran petugas, dan rincian metode bayar.',
+    order: '09',
+    title: 'Mencatat Uang Masuk, Uang Keluar & Cek Laporan',
+    summary: 'Kelola pemasukan tambahan, pengeluaran operasional, pembayaran gaji, dan mutasi kas ISP.',
     roles: ['Admin'],
     targetKey: 'keuangan',
     targetLabel: 'Buka Keuangan',
     icon: Wallet,
     steps: [
       {
-        title: 'Catat Pengeluaran Operasional di Menu Keuangan',
+        title: 'Catat Uang Masuk & Uang Keluar di Menu Keuangan',
         detail:
-          'Masuk ke menu Keuangan, isi kategori biaya (sewa upstream, listrik, perangkat ODP/kabel, gaji, dll.), deskripsi, dan nominal lalu simpan agar tercatat di Buku Kas.',
+          'Masuk ke menu Keuangan, pilih tab Uang Masuk (misal pasang baru PSB, penjualan router/perangkat, tambah modal) atau Uang Keluar (sewa upstream, kabel, listrik, gaji), isi nominal dan metode pembayaran lalu simpan ke Buku Kas.',
       },
       {
         title: 'Pantau Buku Kas & Mutasi Keuangan',
         detail:
-          'Gunakan kolom pencarian mutasi untuk meninjau arus uang masuk dan keluar secara kronologis pada bulan yang dipilih.',
+          'Gunakan filter Semua, Kas Masuk, atau Uang Keluar serta kolom pencarian mutasi untuk meninjau arus kas secara kronologis pada periode yang dipilih.',
       },
       {
         title: 'Periksa Rekap Setoran di Menu Laporan',
@@ -334,12 +367,12 @@ const GUIDE_SECTIONS: GuideSection[] = [
       },
     ],
     tips: [
-      'Membiasakan input pengeluaran setiap hari membuat perhitungan laba bersih di Dashboard dan Laporan selalu akurat.',
+      'Membiasakan input uang masuk dan uang keluar setiap hari membuat perhitungan saldo bersih di Dashboard dan Keuangan selalu akurat.',
     ],
   },
   {
     id: 'laporan-detail',
-    order: '09',
+    order: '10',
     title: 'Audit Setoran Kasir & Rincian Rekening di Laporan',
     summary: 'Cocokkan uang tunai yang dibawa petugas dengan mutasi transfer bank serta QRIS.',
     roles: ['Admin'],

@@ -730,3 +730,110 @@ export async function speakAutoIsolirAnnouncement(
   });
 }
 
+// ---------- CASH-IN (PEMASUKAN TAMBAHAN) VOICE HELPERS ----------
+const handledPemasukanVoiceKeys = new Map<string, number>();
+const pendingPemasukanKeys = new Map<string, number>();
+
+function makePemasukanPendingKey(tanggal: string, kategori: string, nominal: number): string {
+  return `${tanggal.trim().slice(0, 10)}::${kategori.trim().toLowerCase()}::${Math.round(Number(nominal) || 0)}`;
+}
+
+export function markPemasukanPending(
+  tanggal: string,
+  kategori: string,
+  nominal: number,
+  ttlMs = 20_000
+): void {
+  const now = Date.now();
+  pruneMapEntries(pendingPemasukanKeys, now);
+  pendingPemasukanKeys.set(makePemasukanPendingKey(tanggal, kategori, nominal), now + ttlMs);
+}
+
+export function unmarkPemasukanPending(tanggal: string, kategori: string, nominal: number): void {
+  pendingPemasukanKeys.delete(makePemasukanPendingKey(tanggal, kategori, nominal));
+}
+
+export function isPemasukanPending(tanggal: string, kategori: string, nominal: number): boolean {
+  const now = Date.now();
+  pruneMapEntries(pendingPemasukanKeys, now);
+  const exp = pendingPemasukanKeys.get(makePemasukanPendingKey(tanggal, kategori, nominal));
+  return typeof exp === 'number' && exp > now;
+}
+
+export function markPemasukanVoiceHandled(inIds: string[], ttlMs = 45_000): void {
+  const now = Date.now();
+  pruneMapEntries(handledPemasukanVoiceKeys, now);
+  for (const id of inIds) {
+    if (id) handledPemasukanVoiceKeys.set(id, now + ttlMs);
+  }
+}
+
+export function wasPemasukanVoiceHandled(inId: string): boolean {
+  const now = Date.now();
+  pruneMapEntries(handledPemasukanVoiceKeys, now);
+  const exp = handledPemasukanVoiceKeys.get(inId);
+  return typeof exp === 'number' && exp > now;
+}
+
+export function buildPemasukanVoiceText(params: {
+  kategori: string;
+  keterangan?: string;
+  nominal: number;
+  metodeBayar?: string;
+  isRemote?: boolean;
+}): string {
+  const kat = params.kategori.trim() || 'Pemasukan Tambahan';
+  const ket = params.keterangan?.trim();
+  const nom = Math.max(0, Math.round(Number(params.nominal) || 0));
+  const metode = params.metodeBayar ? ` melalui ${params.metodeBayar}` : '';
+  const ketPhrase = ket ? ` (${ket})` : '';
+  if (params.isRemote) {
+    return `Perhatian, uang masuk baru kategori ${kat}${ketPhrase} sebesar ${nom} rupiah${metode} telah dicatat.`;
+  }
+  return `Uang masuk kategori ${kat} sebesar ${nom} rupiah${metode} berhasil dicatat.`;
+}
+
+export async function speakPemasukanAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten keuangan ISP berbahasa Indonesia yang jelas, ramah, dan profesional';
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Uang Masuk Baru',
+  });
+}
+
+// ---------- ABSENSI CLOCK-OUT REMINDER VOICE HELPERS ----------
+export function buildAbsensiOffReminderVoiceText(params: {
+  nama: string;
+  jamPulangTarget: string;
+  sisaMenit: number;
+}): string {
+  const nama = params.nama.trim() || 'Rekan';
+  const target = params.jamPulangTarget.trim() || '17:00';
+  if (params.sisaMenit > 0) {
+    return `Pengingat absensi pulang untuk ${nama}. Waktu kerja Anda hampir mencapai jam pulang pukul ${target}, tersisa ${params.sisaMenit} menit lagi. Jangan lupa melakukan absen keluar sebelum sistem menutup absensi otomatis pada pukul 23:59.`;
+  }
+  return `Pengingat absensi pulang untuk ${nama}. Jam pulang pukul ${target} sudah tiba. Segera lakukan absen keluar agar catatan absensi Anda lengkap sebelum ditutup otomatis oleh sistem pada pukul 23:59.`;
+}
+
+export async function speakAbsensiReminderAnnouncement(
+  text: string,
+  voiceName: AiVoiceName = 'Kore',
+  engine: 'gemini' | 'browser' = 'gemini'
+): Promise<void> {
+  const style = 'Asisten HR kantor ISP berbahasa Indonesia yang ramah, jelas, dan mengingatkan dengan sopan';
+  enqueueAiAnnouncement({
+    text,
+    voiceName,
+    engine,
+    style,
+    notifTitle: 'Pengingat Absen Pulang',
+    notifTag: 'absensi-clockout-reminder',
+  });
+}

@@ -16,6 +16,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   addMonthsToYm,
+  buildShortGajiCode,
   buildShortInvoiceCode,
   buildShortLocationCode,
   clampDateRangeToMonths,
@@ -35,13 +36,18 @@ import type {
   AttendanceStatus,
   DashboardOverdueItem,
   DashboardSummary,
+  GajiSlip,
+  PaymentMethod,
   Pelanggan,
   Pembayaran,
+  Pemasukan,
   Pengeluaran,
+  PublicGajiSlipData,
   PublicInvoiceData,
   PublicLocationData,
   ServiceStatus,
   SettingsMap,
+  TarifGaji,
   UserAccount,
   UserRole,
   UserStatus,
@@ -98,6 +104,7 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
   ['ABSENSI_LOKASI_LNG', ''],
   ['ABSENSI_RADIUS_METER', '100'],
   ['ABSENSI_BEBAS_LOKASI_USERS', '[]'],
+  ['ABSENSI_PENGINGAT_PULANG_MENIT', '15'],
 ];
 
 // Client-side PBKDF2-SHA256 password hashing for custom username accounts
@@ -282,8 +289,8 @@ async function replicateAllowedEmailsToSubcollections(
   allowedEmails: string[],
   options?: { bestEffort?: boolean }
 ): Promise<void> {
-  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi'] as const;
-  const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran'] as const;
+  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi', 'tarifGaji'] as const;
+  const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran', 'pemasukan', 'gaji'] as const;
 
   const ops: Array<{ ref: ReturnType<typeof doc>; withUpdatedAt: boolean }> = [];
 
@@ -1210,13 +1217,121 @@ export function subscribeAbsensi(
   );
 }
 
+export function subscribePemasukan(
+  ownerUid: string,
+  cb: (list: Pemasukan[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/pemasukan`;
+  const q = buildMemberListQuery(ownerUid, 'pemasukan');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: Pemasukan[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pemasukan: String(d.idPemasukan || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          Kategori: String(d.kategori || ''),
+          Keterangan: String(d.keterangan || ''),
+          Metode_Bayar: (['Tunai', 'Transfer Bank', 'QRIS'].includes(String(d.metodeBayar))
+            ? d.metodeBayar
+            : 'Tunai') as PaymentMethod,
+          Nominal: Number(d.nominal) || 0,
+        };
+      });
+      list.sort(
+        (a, b) => b.Tanggal.localeCompare(a.Tanggal) || b.ID_Pemasukan.localeCompare(a.ID_Pemasukan)
+      );
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribeTarifGaji(
+  ownerUid: string,
+  cb: (list: TarifGaji[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/tarifGaji`;
+  const q = buildMemberListQuery(ownerUid, 'tarifGaji');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: TarifGaji[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_User: String(d.idUser || docSnap.id),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Tarif_Harian: Number(d.tarifHarian) || 0,
+          No_WA: String(d.noWa || ''),
+          Catatan: String(d.catatan || ''),
+          Updated_By: String(d.updatedBy || ''),
+        };
+      });
+      list.sort((a, b) => a.ID_User.localeCompare(b.ID_User));
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribeGaji(
+  ownerUid: string,
+  cb: (list: GajiSlip[]) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/gaji`;
+  const q = buildMemberListQuery(ownerUid, 'gaji');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: GajiSlip[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Slip: String(d.idSlip || docSnap.id),
+          Tanggal_Bayar: String(d.tanggalBayar || ''),
+          Periode_Mulai: String(d.periodeMulai || ''),
+          Periode_Selesai: String(d.periodeSelesai || ''),
+          ID_User: String(d.idUser || ''),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Role: (['Admin', 'Kasir', 'Teknisi'].includes(String(d.role)) ? d.role : 'Kasir') as UserRole,
+          No_WA: String(d.noWa || ''),
+          Tarif_Harian: Number(d.tarifHarian) || 0,
+          Jumlah_Hari: Number(d.jumlahHari) || 0,
+          Tanggal_Absensi: Array.isArray(d.tanggalAbsensi)
+            ? d.tanggalAbsensi.map((t: unknown) => String(t)).filter(Boolean)
+            : [],
+          Gaji_Pokok: Number(d.gajiPokok) || 0,
+          Bonus: Number(d.bonus) || 0,
+          Keterangan_Bonus: String(d.keteranganBonus || ''),
+          Potongan: Number(d.potongan) || 0,
+          Keterangan_Potongan: String(d.keteranganPotongan || ''),
+          Total_Gaji: Number(d.totalDiterima) || 0,
+          Metode_Bayar: (['Tunai', 'Transfer Bank', 'QRIS'].includes(String(d.metodeBayar))
+            ? d.metodeBayar
+            : 'Tunai') as PaymentMethod,
+          Bank_Tujuan: String(d.bankTujuan || ''),
+          Catatan: String(d.catatan || ''),
+          ID_Pengeluaran: String(d.idPengeluaran || ''),
+          Dibayar_Oleh: String(d.dibayarOleh || ''),
+        };
+      });
+      list.sort(
+        (a, b) => b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar) || b.ID_Slip.localeCompare(a.ID_Slip)
+      );
+      cb(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
 // ---------- COMPUTE DASHBOARD FROM REALTIME DATA ----------
 export function computeDashboardSummary(
   bulan: string,
   pelangganList: Pelanggan[],
   pembayaranList: Pembayaran[],
   pengeluaranList: Pengeluaran[],
-  todayDateOverride?: string
+  todayDateOverride?: string,
+  pemasukanList: Pemasukan[] = []
 ): DashboardSummary {
   const paidThisMonth = pembayaranList.filter((p) => p.Bulan_Tagihan === bulan);
 
@@ -1317,7 +1432,11 @@ export function computeDashboardSummary(
 
   const menunggak = tunggakanItems.map((item) => item.pelanggan);
 
-  const pemasukanPeriode = paidThisMonth.reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
+  const pemasukanTagihanPeriode = paidThisMonth.reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
+  const pemasukanTambahanPeriode = pemasukanList
+    .filter((m) => m.Tanggal.slice(0, 7) === bulan)
+    .reduce((acc, m) => acc + Number(m.Nominal || 0), 0);
+  const pemasukanPeriode = pemasukanTagihanPeriode + pemasukanTambahanPeriode;
   const totalPengeluaranPeriode = pengeluaranList
     .filter((e) => e.Tanggal.slice(0, 7) === bulan)
     .reduce((acc, e) => acc + Number(e.Nominal || 0), 0);
@@ -1328,9 +1447,13 @@ export function computeDashboardSummary(
     const d = new Date(y, m - 1 - i, 1);
     const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     const label = new Intl.DateTimeFormat('id-ID', { month: 'short', year: '2-digit' }).format(d);
-    const rev = pembayaranList
+    const revBilling = pembayaranList
       .filter((p) => p.Bulan_Tagihan === ymKey)
       .reduce((acc, p) => acc + Number(p.Nominal_Bayar || 0), 0);
+    const revManual = pemasukanList
+      .filter((item) => item.Tanggal.slice(0, 7) === ymKey)
+      .reduce((acc, item) => acc + Number(item.Nominal || 0), 0);
+    const rev = revBilling + revManual;
     const exp = pengeluaranList
       .filter((e) => e.Tanggal.slice(0, 7) === ymKey)
       .reduce((acc, e) => acc + Number(e.Nominal || 0), 0);
@@ -1344,6 +1467,8 @@ export function computeDashboardSummary(
     pelangganIsolir: isolir,
     pelangganNonaktif: nonaktif,
     pemasukanPeriode,
+    pemasukanTagihanPeriode,
+    pemasukanTambahanPeriode,
     jumlahTransaksiPeriode: paidThisMonth.length,
     totalPengeluaranPeriode,
     totalTunggakan,
@@ -2149,6 +2274,48 @@ export async function deletePengeluaranDoc(ownerUid: string, id: string): Promis
   }
 }
 
+export async function createPemasukanDoc(
+  ownerUid: string,
+  allIncomes: Pemasukan[],
+  input: Omit<Pemasukan, 'ID_Pemasukan'>
+): Promise<void> {
+  let maxNum = 0;
+  for (const item of allIncomes) {
+    const m = item.ID_Pemasukan.match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  const newId = `IN-${String(maxNum + 1).padStart(3, '0')}`;
+  const path = `workspaces/${ownerUid}/pemasukan/${newId}`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const metodeBayar: PaymentMethod = ['Tunai', 'Transfer Bank', 'QRIS'].includes(String(input.Metode_Bayar))
+      ? input.Metode_Bayar
+      : 'Tunai';
+    await setDoc(doc(db, 'workspaces', ownerUid, 'pemasukan', newId), {
+      idPemasukan: newId,
+      tanggal: input.Tanggal.slice(0, 10),
+      kategori: cleanUtf8Str(input.Kategori, 100) || 'Pemasukan Lainnya',
+      keterangan: cleanUtf8Str(input.Keterangan, 300) || '-',
+      metodeBayar,
+      nominal: Math.max(0, Number(input.Nominal) || 0),
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePemasukanDoc(ownerUid: string, id: string): Promise<void> {
+  const path = `workspaces/${ownerUid}/pemasukan/${id}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'pemasukan', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function updatePengaturanDocs(
   ownerUid: string,
   updates: Record<string, string>
@@ -2494,6 +2661,498 @@ export async function deleteAbsensiDoc(ownerUid: string, idAbsensi: string): Pro
   }
 }
 
+export function parseBebasLokasiUserIds(rawSetting: string | undefined): string[] {
+  if (!rawSetting) return [];
+  try {
+    const parsed = JSON.parse(rawSetting);
+    return Array.isArray(parsed) ? parsed.map((id) => String(id).trim()).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function findAutoOffAbsensiTargets(
+  absensiList: AbsensiRecord[],
+  todayStr = getTodayDate(),
+  nowHHMM?: string
+): AbsensiRecord[] {
+  const resolvedHHMM =
+    nowHHMM && /^\d{2}:\d{2}$/.test(nowHHMM)
+      ? nowHHMM
+      : `${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+
+  return absensiList.filter((rec) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rec.Tanggal)) return false;
+    if (!rec.Jam_Masuk || rec.Jam_Pulang) return false;
+    if (rec.Status_Kehadiran === 'Izin' || rec.Status_Kehadiran === 'Sakit') return false;
+    if (rec.Tanggal < todayStr) return true;
+    return rec.Tanggal === todayStr && resolvedHHMM >= '23:59';
+  });
+}
+
+export async function autoCloseAbsensiAt2359(
+  ownerUid: string,
+  targets: AbsensiRecord[]
+): Promise<string[]> {
+  if (!ownerUid || targets.length === 0) return [];
+  const closedIds: string[] = [];
+
+  for (let i = 0; i < targets.length; i += 350) {
+    const chunk = targets.slice(i, i + 350);
+    const batch = writeBatch(db);
+    for (const rec of chunk) {
+      const cleanAbsensiId = cleanId(rec.ID_Absensi, 80);
+      const existingNote = cleanUtf8Str(rec.Catatan || '', 240);
+      const autoNote = 'Off otomatis sistem (23:59)';
+      const combinedNote = existingNote
+        ? existingNote.includes(autoNote)
+          ? existingNote
+          : cleanUtf8Str(`${existingNote} | ${autoNote}`, 300)
+        : autoNote;
+      batch.update(doc(db, 'workspaces', ownerUid, 'absensi', cleanAbsensiId), {
+        jamPulang: '23:59',
+        fotoPulang: '',
+        latPulang: 0,
+        lngPulang: 0,
+        jarakPulangMeter: 0,
+        catatan: combinedNote,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+      for (const rec of chunk) closedIds.push(rec.ID_Absensi);
+    } catch (err) {
+      console.warn('[AutoOff2359] Gagal memperbarui batch absensi otomatis:', (err as Error).message);
+      break;
+    }
+  }
+
+  return closedIds;
+}
+
+export interface PayrollAttendanceEvaluation {
+  record: AbsensiRecord;
+  eligible: boolean;
+  alreadyPaid: boolean;
+  reason: string;
+}
+
+export function evaluateAbsensiPayrollEligibility(params: {
+  absensiList: AbsensiRecord[];
+  gajiList: GajiSlip[];
+  settings: Partial<SettingsMap>;
+  idUser: string;
+  periodeMulai: string;
+  periodeSelesai: string;
+}): PayrollAttendanceEvaluation[] {
+  const { absensiList, gajiList, settings, idUser, periodeMulai, periodeSelesai } = params;
+  if (!idUser || !periodeMulai || !periodeSelesai) return [];
+
+  const paidDates = new Set<string>();
+  for (const slip of gajiList) {
+    if (slip.ID_User !== idUser) continue;
+    for (const tgl of slip.Tanggal_Absensi || []) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(tgl)) paidDates.add(tgl);
+    }
+  }
+
+  const locationMode = settings.ABSENSI_LOKASI_MODE === 'wajib' ? 'wajib' : 'bebas';
+  const radiusMeter = Math.max(10, Number(settings.ABSENSI_RADIUS_METER) || 100);
+  const exemptUsers = new Set(parseBebasLokasiUserIds(settings.ABSENSI_BEBAS_LOKASI_USERS));
+
+  const userRows = absensiList
+    .filter(
+      (r) =>
+        r.ID_User === idUser &&
+        r.Tanggal >= periodeMulai &&
+        r.Tanggal <= periodeSelesai
+    )
+    .sort((a, b) => a.Tanggal.localeCompare(b.Tanggal));
+
+  return userRows.map((rec) => {
+    const alreadyPaid = paidDates.has(rec.Tanggal);
+    if (alreadyPaid) {
+      return {
+        record: rec,
+        eligible: false,
+        alreadyPaid: true,
+        reason: 'Sudah masuk slip gaji sebelumnya',
+      };
+    }
+
+    if (rec.Status_Kehadiran === 'Izin' || rec.Status_Kehadiran === 'Sakit') {
+      return {
+        record: rec,
+        eligible: false,
+        alreadyPaid: false,
+        reason: `Status ${rec.Status_Kehadiran} (tidak dihitung kerja harian)`,
+      };
+    }
+
+    if (!rec.Jam_Masuk) {
+      return {
+        record: rec,
+        eligible: false,
+        alreadyPaid: false,
+        reason: 'Belum ada jam absen masuk',
+      };
+    }
+
+    if (locationMode === 'wajib') {
+      const isUserExempt = exemptUsers.has(idUser);
+      const isTugasLuar = rec.Status_Kehadiran === 'Tugas Luar';
+      const hasValidCoords = isValidCoordPair(rec.Lat_Masuk, rec.Lng_Masuk);
+      const withinRadius = rec.Lokasi_Mode_Masuk === 'wajib' && hasValidCoords && rec.Jarak_Masuk_Meter <= radiusMeter;
+
+      if (!withinRadius && !isUserExempt && !isTugasLuar) {
+        return {
+          record: rec,
+          eligible: false,
+          alreadyPaid: false,
+          reason:
+            rec.Lokasi_Mode_Masuk !== 'wajib'
+              ? 'Absen dilakukan dengan mode bebas lokasi saat kantor wajib lokasi'
+              : `Jarak lokasi masuk (${rec.Jarak_Masuk_Meter}m) melebihi radius ${radiusMeter}m`,
+        };
+      }
+
+      if (isUserExempt || isTugasLuar) {
+        return {
+          record: rec,
+          eligible: true,
+          alreadyPaid: false,
+          reason: isTugasLuar
+            ? 'Tugas Luar dengan absen masuk sah'
+            : 'Karyawan pengecualian bebas lokasi dengan absen masuk sah',
+        };
+      }
+
+      return {
+        record: rec,
+        eligible: true,
+        alreadyPaid: false,
+        reason: `Absen masuk & lokasi sesuai (${rec.Jarak_Masuk_Meter}m ≤ ${radiusMeter}m)`,
+      };
+    }
+
+    return {
+      record: rec,
+      eligible: true,
+      alreadyPaid: false,
+      reason: 'Absen masuk sah (mode bebas lokasi)',
+    };
+  });
+}
+
+export async function saveTarifGajiDoc(
+  ownerUid: string,
+  input: {
+    ID_User: string;
+    Nama_Karyawan: string;
+    Tarif_Harian: number;
+    No_WA: string;
+    Catatan: string;
+    Updated_By: string;
+  }
+): Promise<void> {
+  const idUser = cleanId(input.ID_User, 64);
+  if (!idUser) throw new Error('ID karyawan tidak valid.');
+  const path = `workspaces/${ownerUid}/tarifGaji/${idUser}`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    await setDoc(doc(db, 'workspaces', ownerUid, 'tarifGaji', idUser), {
+      idUser,
+      namaKaryawan: cleanUtf8Str(input.Nama_Karyawan || idUser, 120) || 'Karyawan',
+      noWa: normalizeWaNumber(String(input.No_WA || '')).slice(0, 24),
+      tarifHarian: Math.max(0, Number(input.Tarif_Harian) || 0),
+      catatan: cleanUtf8Str(input.Catatan || '', 200),
+      updatedBy: cleanUtf8Str(input.Updated_By || 'Admin', 120) || 'Admin',
+      ownerUid,
+      allowedEmails,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function syncPublicGajiSlipSnapshot(
+  ownerUid: string,
+  slip: GajiSlip,
+  settings: Partial<SettingsMap>
+): Promise<string> {
+  const shortSlipId = buildShortGajiCode(ownerUid, slip.ID_Slip);
+  const path = `publicGajiSlips/${shortSlipId}`;
+  try {
+    await setDoc(doc(db, 'publicGajiSlips', shortSlipId), {
+      slipId: shortSlipId,
+      ownerUid,
+      idSlip: cleanId(slip.ID_Slip, 64),
+      tanggalBayar: cleanStr(slip.Tanggal_Bayar, 10),
+      periodeMulai: cleanStr(slip.Periode_Mulai, 10),
+      periodeSelesai: cleanStr(slip.Periode_Selesai, 10),
+      namaKaryawan: cleanUtf8Str(slip.Nama_Karyawan, 120) || 'Karyawan',
+      role: ['Admin', 'Kasir', 'Teknisi'].includes(slip.Role) ? slip.Role : 'Kasir',
+      tarifHarian: Math.max(0, Number(slip.Tarif_Harian) || 0),
+      jumlahHari: Math.min(31, Math.max(0, Math.trunc(Number(slip.Jumlah_Hari) || 0))),
+      daftarTanggal: (slip.Tanggal_Absensi || []).slice(0, 31),
+      gajiPokok: Math.max(0, Number(slip.Gaji_Pokok) || 0),
+      bonus: Math.max(0, Number(slip.Bonus) || 0),
+      keteranganBonus: cleanUtf8Str(slip.Keterangan_Bonus || '', 160),
+      potongan: Math.max(0, Number(slip.Potongan) || 0),
+      keteranganPotongan: cleanUtf8Str(slip.Keterangan_Potongan || '', 160),
+      totalDiterima: Math.max(0, Number(slip.Total_Gaji) || 0),
+      metodeBayar: ['Tunai', 'Transfer Bank', 'QRIS'].includes(slip.Metode_Bayar)
+        ? slip.Metode_Bayar
+        : 'Tunai',
+      bankTujuan: cleanUtf8Str(slip.Bank_Tujuan || '', 120),
+      catatan: cleanUtf8Str(slip.Catatan || '', 300),
+      dibayarOleh: cleanUtf8Str(slip.Dibayar_Oleh || 'Admin', 120) || 'Admin',
+      ispNama: cleanUtf8Str(settings.NAMA_ISP || 'NetBill Pro', 120) || 'NetBill Pro',
+      ispAlamat: cleanUtf8Str(settings.ALAMAT_ISP || '', 300),
+      ispKontak: normalizeWaNumber(String(settings.KONTAK_ISP || '')).slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+    return shortSlipId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getPublicGajiByIdFromFirestore(
+  rawSlipId: string
+): Promise<PublicGajiSlipData | null> {
+  const slipId = cleanId(rawSlipId, 128);
+  if (!slipId) return null;
+  const path = `publicGajiSlips/${slipId}`;
+  try {
+    const snap = await getDoc(doc(db, 'publicGajiSlips', slipId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      slipId: String(d.slipId || snap.id),
+      ownerUid: String(d.ownerUid || ''),
+      idSlip: String(d.idSlip || ''),
+      tanggalBayar: String(d.tanggalBayar || ''),
+      periodeMulai: String(d.periodeMulai || ''),
+      periodeSelesai: String(d.periodeSelesai || ''),
+      namaKaryawan: String(d.namaKaryawan || ''),
+      role: (['Admin', 'Kasir', 'Teknisi'].includes(String(d.role)) ? d.role : 'Kasir') as UserRole,
+      tarifHarian: Number(d.tarifHarian) || 0,
+      jumlahHari: Number(d.jumlahHari) || 0,
+      daftarTanggal: Array.isArray(d.daftarTanggal)
+        ? d.daftarTanggal.map((x: unknown) => String(x)).filter(Boolean)
+        : [],
+      gajiPokok: Number(d.gajiPokok) || 0,
+      bonus: Number(d.bonus) || 0,
+      keteranganBonus: String(d.keteranganBonus || ''),
+      potongan: Number(d.potongan) || 0,
+      keteranganPotongan: String(d.keteranganPotongan || ''),
+      totalDiterima: Number(d.totalDiterima) || 0,
+      metodeBayar: (['Tunai', 'Transfer Bank', 'QRIS'].includes(String(d.metodeBayar))
+        ? d.metodeBayar
+        : 'Tunai') as PaymentMethod,
+      bankTujuan: String(d.bankTujuan || ''),
+      catatan: String(d.catatan || ''),
+      dibayarOleh: String(d.dibayarOleh || ''),
+      ispNama: String(d.ispNama || 'NetBill Pro'),
+      ispAlamat: String(d.ispAlamat || ''),
+      ispKontak: String(d.ispKontak || ''),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function createGajiSlipDoc(
+  ownerUid: string,
+  allGaji: GajiSlip[],
+  allExpenses: Pengeluaran[],
+  settings: Partial<SettingsMap>,
+  input: {
+    Tanggal_Bayar: string;
+    Periode_Mulai: string;
+    Periode_Selesai: string;
+    ID_User: string;
+    Nama_Karyawan: string;
+    Role: UserRole;
+    No_WA: string;
+    Tarif_Harian: number;
+    Tanggal_Absensi: string[];
+    Bonus: number;
+    Keterangan_Bonus: string;
+    Potongan: number;
+    Keterangan_Potongan: string;
+    Metode_Bayar: PaymentMethod;
+    Bank_Tujuan: string;
+    Catatan: string;
+    Dibayar_Oleh: string;
+    Catat_Ke_Pengeluaran: boolean;
+  }
+): Promise<{ slip: GajiSlip; shortPublicId: string; expenseId: string }> {
+  const cleanDate = cleanStr(input.Tanggal_Bayar, 10);
+  const periodeMulai = cleanStr(input.Periode_Mulai, 10);
+  const periodeSelesai = cleanStr(input.Periode_Selesai, 10);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(periodeMulai) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(periodeSelesai)
+  ) {
+    throw new Error('Format tanggal pembayaran dan periode gaji harus YYYY-MM-DD.');
+  }
+
+  const uniqueDates = Array.from(
+    new Set(input.Tanggal_Absensi.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+  )
+    .sort()
+    .slice(0, 31);
+
+  const tarifHarian = Math.max(0, Number(input.Tarif_Harian) || 0);
+  const jumlahHari = uniqueDates.length;
+  const gajiPokok = Math.max(0, tarifHarian * jumlahHari);
+  const bonus = Math.max(0, Number(input.Bonus) || 0);
+  const potongan = Math.max(0, Number(input.Potongan) || 0);
+  const totalGaji = Math.max(0, gajiPokok + bonus - potongan);
+
+  if (jumlahHari === 0 && bonus <= 0) {
+    throw new Error('Tidak ada absensi memenuhi syarat atau bonus untuk dibayarkan.');
+  }
+
+  const compactDate = cleanDate.replace(/-/g, '');
+  const dayPrefix = `SLIP-${compactDate}-`;
+  let maxSlipSeq = 0;
+  for (const s of allGaji) {
+    if (s.ID_Slip.startsWith(dayPrefix)) {
+      const m = s.ID_Slip.match(/(\d+)$/);
+      if (m) maxSlipSeq = Math.max(maxSlipSeq, parseInt(m[1], 10));
+    }
+  }
+  const idSlip = `${dayPrefix}${String(maxSlipSeq + 1).padStart(3, '0')}`;
+
+  let expenseId = '';
+  if (input.Catat_Ke_Pengeluaran && totalGaji > 0) {
+    let maxExpSeq = 0;
+    for (const e of allExpenses) {
+      const m = e.ID_Pengeluaran.match(/(\d+)$/);
+      if (m) maxExpSeq = Math.max(maxExpSeq, parseInt(m[1], 10));
+    }
+    expenseId = `EXP-${String(maxExpSeq + 1).padStart(3, '0')}`;
+  }
+
+  const roleValid: UserRole = ['Admin', 'Kasir', 'Teknisi'].includes(input.Role) ? input.Role : 'Kasir';
+  const metodeValid: PaymentMethod = ['Tunai', 'Transfer Bank', 'QRIS'].includes(input.Metode_Bayar)
+    ? input.Metode_Bayar
+    : 'Tunai';
+  const bankTujuan = metodeValid === 'Transfer Bank' ? cleanUtf8Str(input.Bank_Tujuan || '', 120) : '';
+  const noWa = normalizeWaNumber(String(input.No_WA || '')).slice(0, 24);
+  const namaKaryawan = cleanUtf8Str(input.Nama_Karyawan || input.ID_User, 120) || 'Karyawan';
+  const ketBonus = cleanUtf8Str(input.Keterangan_Bonus || '', 160);
+  const ketPotongan = cleanUtf8Str(input.Keterangan_Potongan || '', 160);
+  const catatan = cleanUtf8Str(input.Catatan || '', 300);
+  const dibayarOleh = cleanUtf8Str(input.Dibayar_Oleh || 'Admin', 120) || 'Admin';
+
+  const path = `workspaces/${ownerUid}/gaji/${idSlip}`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'workspaces', ownerUid, 'gaji', idSlip), {
+      idSlip,
+      tanggalBayar: cleanDate,
+      periodeMulai,
+      periodeSelesai,
+      idUser: cleanId(input.ID_User, 64),
+      namaKaryawan,
+      role: roleValid,
+      noWa,
+      tarifHarian,
+      jumlahHari,
+      tanggalAbsensi: uniqueDates,
+      gajiPokok,
+      bonus,
+      keteranganBonus: ketBonus,
+      potongan,
+      keteranganPotongan: ketPotongan,
+      totalDiterima: totalGaji,
+      metodeBayar: metodeValid,
+      bankTujuan,
+      catatan,
+      idPengeluaran: expenseId,
+      dibayarOleh,
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+    });
+
+    if (expenseId) {
+      batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', expenseId), {
+        idPengeluaran: expenseId,
+        tanggal: cleanDate,
+        kategori: 'Gaji & Operasional',
+        keterangan: cleanUtf8Str(
+          `Gaji ${namaKaryawan} (${jumlahHari} hari · ${periodeMulai} s/d ${periodeSelesai}) [${idSlip}]`,
+          300
+        ),
+        nominal: totalGaji,
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  const slip: GajiSlip = {
+    ID_Slip: idSlip,
+    Tanggal_Bayar: cleanDate,
+    Periode_Mulai: periodeMulai,
+    Periode_Selesai: periodeSelesai,
+    ID_User: cleanId(input.ID_User, 64),
+    Nama_Karyawan: namaKaryawan,
+    Role: roleValid,
+    No_WA: noWa,
+    Tarif_Harian: tarifHarian,
+    Jumlah_Hari: jumlahHari,
+    Tanggal_Absensi: uniqueDates,
+    Gaji_Pokok: gajiPokok,
+    Bonus: bonus,
+    Keterangan_Bonus: ketBonus,
+    Potongan: potongan,
+    Keterangan_Potongan: ketPotongan,
+    Total_Gaji: totalGaji,
+    Metode_Bayar: metodeValid,
+    Bank_Tujuan: bankTujuan,
+    Catatan: catatan,
+    ID_Pengeluaran: expenseId,
+    Dibayar_Oleh: dibayarOleh,
+  };
+
+  let shortPublicId = buildShortGajiCode(ownerUid, idSlip);
+  try {
+    shortPublicId = await syncPublicGajiSlipSnapshot(ownerUid, slip, settings);
+  } catch {
+    // Slip already created in workspace; public snapshot sync can be retried when viewing/sharing
+  }
+
+  return { slip, shortPublicId, expenseId };
+}
+
+export async function deleteGajiSlipDoc(ownerUid: string, idSlip: string): Promise<void> {
+  const cleanSlipId = cleanId(idSlip, 64);
+  const path = `workspaces/${ownerUid}/gaji/${cleanSlipId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', ownerUid, 'gaji', cleanSlipId));
+    const publicCode = buildShortGajiCode(ownerUid, cleanSlipId);
+    await deleteDoc(doc(db, 'publicGajiSlips', publicCode)).catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function getPublicInvoiceByIdFromFirestore(
   rawInvoiceId: string
 ): Promise<PublicInvoiceData | null> {
@@ -2756,14 +3415,18 @@ async function commitQueuedWrites(ops: QueuedBatchOp[]): Promise<void> {
 export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<FullAppBackupPayload> {
   const path = `workspaces/${ownerUid}`;
   try {
-    const [custSnap, paySnap, expSnap, absensiSnap, settingsSnap, staffSnap] = await Promise.all([
-      getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
-      getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
-      getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
-      getDocs(buildMemberListQuery(ownerUid, 'absensi')),
-      getDocs(buildMemberListQuery(ownerUid, 'pengaturan')),
-      getDocs(buildMemberListQuery(ownerUid, 'staff')),
-    ]);
+    const [custSnap, paySnap, inSnap, expSnap, absensiSnap, tarifSnap, gajiSnap, settingsSnap, staffSnap] =
+      await Promise.all([
+        getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
+        getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+        getDocs(buildMemberListQuery(ownerUid, 'pemasukan')),
+        getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+        getDocs(buildMemberListQuery(ownerUid, 'absensi')),
+        getDocs(buildMemberListQuery(ownerUid, 'tarifGaji')),
+        getDocs(buildMemberListQuery(ownerUid, 'gaji')),
+        getDocs(buildMemberListQuery(ownerUid, 'pengaturan')),
+        getDocs(buildMemberListQuery(ownerUid, 'staff')),
+      ]);
 
     const pelangganRows = custSnap.docs
       .map((docSnap) => {
@@ -2874,6 +3537,64 @@ export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<Fu
     );
     usersRows.sort((a, b) => a.ID_User.localeCompare(b.ID_User));
 
+    const pemasukanRows = inSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Pemasukan: String(d.idPemasukan || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          Kategori: String(d.kategori || ''),
+          Keterangan: String(d.keterangan || ''),
+          Metode_Bayar: String(d.metodeBayar || 'Tunai'),
+          Nominal: Number(d.nominal) || 0,
+        };
+      })
+      .sort((a, b) => b.Tanggal.localeCompare(a.Tanggal) || b.ID_Pemasukan.localeCompare(a.ID_Pemasukan));
+
+    const tarifGajiRows = tarifSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_User: String(d.idUser || docSnap.id),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Tarif_Harian: Number(d.tarifHarian) || 0,
+          No_WA: String(d.noWa || ''),
+          Catatan: String(d.catatan || ''),
+          Updated_By: String(d.updatedBy || ''),
+        };
+      })
+      .sort((a, b) => a.ID_User.localeCompare(b.ID_User));
+
+    const gajiRows = gajiSnap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          ID_Slip: String(d.idSlip || docSnap.id),
+          Tanggal_Bayar: String(d.tanggalBayar || ''),
+          Periode_Mulai: String(d.periodeMulai || ''),
+          Periode_Selesai: String(d.periodeSelesai || ''),
+          ID_User: String(d.idUser || ''),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Role: String(d.role || 'Kasir'),
+          No_WA: String(d.noWa || ''),
+          Tarif_Harian: Number(d.tarifHarian) || 0,
+          Jumlah_Hari: Number(d.jumlahHari) || 0,
+          Tanggal_Absensi: Array.isArray(d.tanggalAbsensi) ? d.tanggalAbsensi : [],
+          Gaji_Pokok: Number(d.gajiPokok) || 0,
+          Bonus: Number(d.bonus) || 0,
+          Keterangan_Bonus: String(d.keteranganBonus || ''),
+          Potongan: Number(d.potongan) || 0,
+          Keterangan_Potongan: String(d.keteranganPotongan || ''),
+          Total_Gaji: Number(d.totalDiterima) || 0,
+          Metode_Bayar: String(d.metodeBayar || 'Tunai'),
+          Bank_Tujuan: String(d.bankTujuan || ''),
+          Catatan: String(d.catatan || ''),
+          ID_Pengeluaran: String(d.idPengeluaran || ''),
+          Dibayar_Oleh: String(d.dibayarOleh || ''),
+        };
+      })
+      .sort((a, b) => b.Tanggal_Bayar.localeCompare(a.Tanggal_Bayar) || b.ID_Slip.localeCompare(a.ID_Slip));
+
     return {
       version: 1,
       appName: 'Bilink Pro',
@@ -2882,8 +3603,11 @@ export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<Fu
       sourceNamaIsp: settingsMerged.NAMA_ISP || 'Bilink Pro',
       Pelanggan: pelangganRows,
       Pembayaran: pembayaranRows,
+      Pemasukan: pemasukanRows,
       Pengeluaran: pengeluaranRows,
       Absensi: absensiRows,
+      TarifGaji: tarifGajiRows,
+      Gaji: gajiRows,
       Pengaturan: pengaturanRows,
       Users: usersRows,
     };
@@ -2910,31 +3634,43 @@ export async function importAllSheetsToFirestore(
     const [
       existingCustSnap,
       existingPaySnap,
+      existingInSnap,
       existingExpSnap,
       existingAbsensiSnap,
+      existingTarifSnap,
+      existingGajiSnap,
       existingSettingsSnap,
       existingStaffSnap,
     ] = await Promise.all([
       getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
       getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+      getDocs(buildMemberListQuery(ownerUid, 'pemasukan')),
       getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
       getDocs(buildMemberListQuery(ownerUid, 'absensi')),
+      getDocs(buildMemberListQuery(ownerUid, 'tarifGaji')),
+      getDocs(buildMemberListQuery(ownerUid, 'gaji')),
       getDocs(buildMemberListQuery(ownerUid, 'pengaturan')),
       getDocs(buildMemberListQuery(ownerUid, 'staff')),
     ]);
 
     const existingCustIds = new Set(existingCustSnap.docs.map((d) => d.id));
     const existingPayIds = new Set(existingPaySnap.docs.map((d) => d.id));
+    const existingInIds = new Set(existingInSnap.docs.map((d) => d.id));
     const existingExpIds = new Set(existingExpSnap.docs.map((d) => d.id));
     const existingAbsensiMap = new Map(existingAbsensiSnap.docs.map((d) => [d.id, d.data()]));
+    const existingTarifIds = new Set(existingTarifSnap.docs.map((d) => d.id));
+    const existingGajiIds = new Set(existingGajiSnap.docs.map((d) => d.id));
     const existingSettingsKeys = new Set(existingSettingsSnap.docs.map((d) => d.id));
     const existingStaffIds = new Set(existingStaffSnap.docs.map((d) => d.id));
 
     const ops: QueuedBatchOp[] = [];
     const seenCustIds = new Set<string>();
     const seenPayIds = new Set<string>();
+    const seenInIds = new Set<string>();
     const seenExpIds = new Set<string>();
     const seenAbsensiIds = new Set<string>();
+    const seenTarifIds = new Set<string>();
+    const seenGajiIds = new Set<string>();
     const seenSettingsKeys = new Set<string>();
     const seenStaffIds = new Set<string>();
 
@@ -3072,6 +3808,124 @@ export async function importAllSheetsToFirestore(
           ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
         }
         stats.pengeluaran++;
+      }
+    }
+
+    if (Array.isArray(payload.Pemasukan)) {
+      for (const row of payload.Pemasukan) {
+        const id = cleanId(row.ID_Pemasukan || '', 64);
+        if (!id || id.length < 3 || seenInIds.has(id)) continue;
+        seenInIds.add(id);
+
+        const ref = doc(db, 'workspaces', ownerUid, 'pemasukan', id);
+        const rawTgl = cleanStr(row.Tanggal || '', 10);
+        const fields = {
+          tanggal: /^\d{4}-\d{2}-\d{2}$/.test(rawTgl) ? rawTgl : getTodayDate(),
+          kategori: cleanUtf8Str(row.Kategori || 'Pemasukan Lainnya', 100) || 'Pemasukan Lainnya',
+          keterangan: cleanUtf8Str(row.Keterangan || '-', 300) || '-',
+          metodeBayar: ['Tunai', 'Transfer Bank', 'QRIS'].includes(String(row.Metode_Bayar))
+            ? String(row.Metode_Bayar)
+            : 'Tunai',
+          nominal: Math.max(0, Number(row.Nominal) || 0),
+        };
+        if (existingInIds.has(id)) {
+          ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
+        } else {
+          const data = {
+            idPemasukan: id,
+            ...fields,
+            ownerUid,
+            allowedEmails,
+            createdAt: serverTimestamp(),
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
+        }
+      }
+    }
+
+    if (Array.isArray(payload.TarifGaji)) {
+      for (const row of payload.TarifGaji) {
+        const idUser = cleanId(row.ID_User || '', 64);
+        if (!idUser || seenTarifIds.has(idUser)) continue;
+        seenTarifIds.add(idUser);
+
+        const ref = doc(db, 'workspaces', ownerUid, 'tarifGaji', idUser);
+        const fields = {
+          namaKaryawan: cleanUtf8Str(row.Nama_Karyawan || idUser, 120) || 'Karyawan',
+          noWa: normalizeWaNumber(String(row.No_WA || '')).slice(0, 24),
+          tarifHarian: Math.max(0, Number(row.Tarif_Harian) || 0),
+          catatan: cleanUtf8Str(row.Catatan || '', 200),
+          updatedBy: cleanUtf8Str(row.Updated_By || 'Import', 120) || 'Import',
+          updatedAt: serverTimestamp(),
+        };
+        if (existingTarifIds.has(idUser)) {
+          ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
+        } else {
+          const data = {
+            idUser,
+            ...fields,
+            ownerUid,
+            allowedEmails,
+          };
+          ops.push({ type: 'set', ref, data, approxBytes: estimateDocBytes(data) });
+        }
+      }
+    }
+
+    if (Array.isArray(payload.Gaji)) {
+      for (const row of payload.Gaji) {
+        const idSlip = cleanId(row.ID_Slip || '', 64);
+        const idUser = cleanId(row.ID_User || '', 64);
+        if (!idSlip || idSlip.length < 5 || !idUser || existingGajiIds.has(idSlip) || seenGajiIds.has(idSlip)) {
+          continue;
+        }
+        seenGajiIds.add(idSlip);
+
+        const rawBayar = cleanStr(row.Tanggal_Bayar || '', 10);
+        const rawMulai = cleanStr(row.Periode_Mulai || '', 10);
+        const rawSelesai = cleanStr(row.Periode_Selesai || '', 10);
+        const fallbackDate = /^\d{4}-\d{2}-\d{2}$/.test(rawBayar) ? rawBayar : getTodayDate();
+        const rawDates = Array.isArray(row.Tanggal_Absensi)
+          ? row.Tanggal_Absensi.map((t: unknown) => cleanStr(t, 10)).filter((t: string) =>
+              /^\d{4}-\d{2}-\d{2}$/.test(t)
+            )
+          : [];
+        const tanggalAbsensi = Array.from(new Set(rawDates)).slice(0, 31);
+        const data = {
+          idSlip,
+          tanggalBayar: fallbackDate,
+          periodeMulai: /^\d{4}-\d{2}-\d{2}$/.test(rawMulai) ? rawMulai : fallbackDate,
+          periodeSelesai: /^\d{4}-\d{2}-\d{2}$/.test(rawSelesai) ? rawSelesai : fallbackDate,
+          idUser,
+          namaKaryawan: cleanUtf8Str(row.Nama_Karyawan || idUser, 120) || 'Karyawan',
+          role: ['Admin', 'Kasir', 'Teknisi'].includes(String(row.Role)) ? String(row.Role) : 'Kasir',
+          noWa: normalizeWaNumber(String(row.No_WA || '')).slice(0, 24),
+          tarifHarian: Math.max(0, Number(row.Tarif_Harian) || 0),
+          jumlahHari: Math.min(31, Math.max(0, Math.trunc(Number(row.Jumlah_Hari) || tanggalAbsensi.length))),
+          tanggalAbsensi,
+          gajiPokok: Math.max(0, Number(row.Gaji_Pokok) || 0),
+          bonus: Math.max(0, Number(row.Bonus) || 0),
+          keteranganBonus: cleanUtf8Str(row.Keterangan_Bonus || '', 160),
+          potongan: Math.max(0, Number(row.Potongan) || 0),
+          keteranganPotongan: cleanUtf8Str(row.Keterangan_Potongan || '', 160),
+          totalDiterima: Math.max(0, Number(row.Total_Gaji ?? row.Total_Diterima) || 0),
+          metodeBayar: ['Tunai', 'Transfer Bank', 'QRIS'].includes(String(row.Metode_Bayar))
+            ? String(row.Metode_Bayar)
+            : 'Tunai',
+          bankTujuan: cleanUtf8Str(row.Bank_Tujuan || '', 120),
+          catatan: cleanUtf8Str(row.Catatan || '', 300),
+          idPengeluaran: cleanId(row.ID_Pengeluaran || '', 64),
+          dibayarOleh: cleanUtf8Str(row.Dibayar_Oleh || 'Admin', 120) || 'Admin',
+          ownerUid,
+          allowedEmails,
+          createdAt: serverTimestamp(),
+        };
+        ops.push({
+          type: 'set',
+          ref: doc(db, 'workspaces', ownerUid, 'gaji', idSlip),
+          data,
+          approxBytes: estimateDocBytes(data),
+        });
       }
     }
 
@@ -3266,9 +4120,11 @@ export async function resetWorkspaceToFreshDoc(
 ): Promise<{
   deletedPelanggan: number;
   deletedPembayaran: number;
+  deletedPemasukan: number;
   deletedPengeluaran: number;
   deletedStaff: number;
   deletedAbsensi: number;
+  deletedGaji: number;
   deletedPublicInvoices: number;
 }> {
   if (String(passcode || '').trim() !== APP_RESET_PASSCODE) {
@@ -3277,17 +4133,22 @@ export async function resetWorkspaceToFreshDoc(
 
   const path = `workspaces/${ownerUid}`;
   try {
-    const [custSnap, paySnap, expSnap, staffSnap, absensiSnap] = await Promise.all([
-      getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
-      getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
-      getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
-      getDocs(buildMemberListQuery(ownerUid, 'staff')),
-      getDocs(buildMemberListQuery(ownerUid, 'absensi')),
-    ]);
+    const [custSnap, paySnap, inSnap, expSnap, staffSnap, absensiSnap, tarifSnap, gajiSnap] =
+      await Promise.all([
+        getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
+        getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
+        getDocs(buildMemberListQuery(ownerUid, 'pemasukan')),
+        getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')),
+        getDocs(buildMemberListQuery(ownerUid, 'staff')),
+        getDocs(buildMemberListQuery(ownerUid, 'absensi')),
+        getDocs(buildMemberListQuery(ownerUid, 'tarifGaji')),
+        getDocs(buildMemberListQuery(ownerUid, 'gaji')),
+      ]);
 
     const currentYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
     const invoiceIds = new Set<string>();
     const locationIds = new Set<string>();
+    const gajiPublicIds = new Set<string>();
     for (const d of custSnap.docs) {
       const custId = String(d.data().idPelanggan || d.id);
       if (custId) {
@@ -3302,6 +4163,12 @@ export async function resetWorkspaceToFreshDoc(
       if (custId && bulan) {
         invoiceIds.add(cleanId(`${ownerUid}_${custId}_${bulan}`, 128));
         invoiceIds.add(buildShortInvoiceCode(ownerUid, custId, bulan));
+      }
+    }
+    for (const d of gajiSnap.docs) {
+      const slipId = String(d.data().idSlip || d.id);
+      if (slipId) {
+        gajiPublicIds.add(buildShortGajiCode(ownerUid, slipId));
       }
     }
 
@@ -3330,6 +4197,18 @@ export async function resetWorkspaceToFreshDoc(
         }
       }
     }
+    const gajiPublicList = Array.from(gajiPublicIds);
+    for (let i = 0; i < gajiPublicList.length; i += 25) {
+      const chunk = gajiPublicList.slice(i, i + 25);
+      const snaps = await Promise.all(
+        chunk.map((slipId) => getDoc(doc(db, 'publicGajiSlips', slipId)).catch(() => null))
+      );
+      for (const s of snaps) {
+        if (s && s.exists() && String(s.data().ownerUid || '') === ownerUid) {
+          publicRefsToDelete.push(s.ref);
+        }
+      }
+    }
 
     const staffMode = options?.staffMode || 'keep_current';
     const keepStaffId = options?.currentStaffId || '';
@@ -3344,8 +4223,11 @@ export async function resetWorkspaceToFreshDoc(
     const allDeleteRefs = [
       ...custSnap.docs.map((d) => d.ref),
       ...paySnap.docs.map((d) => d.ref),
+      ...inSnap.docs.map((d) => d.ref),
       ...expSnap.docs.map((d) => d.ref),
       ...absensiSnap.docs.map((d) => d.ref),
+      ...tarifSnap.docs.map((d) => d.ref),
+      ...gajiSnap.docs.map((d) => d.ref),
       ...publicRefsToDelete,
       ...staffRefsToDelete,
     ];
@@ -3380,9 +4262,11 @@ export async function resetWorkspaceToFreshDoc(
     return {
       deletedPelanggan: custSnap.size,
       deletedPembayaran: paySnap.size,
+      deletedPemasukan: inSnap.size,
       deletedPengeluaran: expSnap.size,
       deletedStaff: staffRefsToDelete.length,
       deletedAbsensi: absensiSnap.size,
+      deletedGaji: gajiSnap.size,
       deletedPublicInvoices: publicRefsToDelete.length,
     };
   } catch (err) {

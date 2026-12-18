@@ -209,6 +209,106 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["locationId", "ownerUid", "idPelanggan", "namaPelanggan", "alamat", "noWa", "paketInternet", "statusLayanan", "mapsUrl", "lat", "lng", "ispNama", "ispKontak", "updatedAt"]
+    },
+    "PemasukanDoc": {
+      "title": "PemasukanDoc",
+      "description": "Manual additional cash-in income record (installation fees, hardware sales, capital injection, other income)",
+      "type": "object",
+      "properties": {
+        "idPemasukan": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggal": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "kategori": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "keterangan": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "metodeBayar": { "type": "string", "enum": ["Tunai", "Transfer Bank", "QRIS"] },
+        "nominal": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idPemasukan", "tanggal", "kategori", "keterangan", "metodeBayar", "nominal", "ownerUid", "allowedEmails", "createdAt"]
+    },
+    "TarifGajiDoc": {
+      "title": "TarifGajiDoc",
+      "description": "Daily wage rate configuration per employee managed by Admin",
+      "type": "object",
+      "properties": {
+        "idUser": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaKaryawan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "noWa": { "type": "string", "maxLength": 24 },
+        "tarifHarian": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 200 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idUser", "namaKaryawan", "noWa", "tarifHarian", "catatan", "updatedBy", "ownerUid", "allowedEmails", "updatedAt"]
+    },
+    "GajiSlipDoc": {
+      "title": "GajiSlipDoc",
+      "description": "Paid daily-attendance payroll slip record",
+      "type": "object",
+      "properties": {
+        "idSlip": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggalBayar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "periodeMulai": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "periodeSelesai": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "idUser": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaKaryawan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Kasir", "Teknisi"] },
+        "noWa": { "type": "string", "maxLength": 24 },
+        "tarifHarian": { "type": "number" },
+        "jumlahHari": { "type": "integer" },
+        "tanggalAbsensi": { "type": "array", "description": "Bounded list (0-31) of paid YYYY-MM-DD attendance dates" },
+        "gajiPokok": { "type": "number" },
+        "bonus": { "type": "number" },
+        "keteranganBonus": { "type": "string", "maxLength": 160 },
+        "potongan": { "type": "number" },
+        "keteranganPotongan": { "type": "string", "maxLength": 160 },
+        "totalDiterima": { "type": "number" },
+        "metodeBayar": { "type": "string", "enum": ["Tunai", "Transfer Bank", "QRIS"] },
+        "bankTujuan": { "type": "string", "maxLength": 120 },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "idPengeluaran": { "type": "string", "maxLength": 64 },
+        "dibayarOleh": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idSlip", "tanggalBayar", "periodeMulai", "periodeSelesai", "idUser", "namaKaryawan", "role", "noWa", "tarifHarian", "jumlahHari", "tanggalAbsensi", "gajiPokok", "bonus", "keteranganBonus", "potongan", "keteranganPotongan", "totalDiterima", "metodeBayar", "bankTujuan", "catatan", "idPengeluaran", "dibayarOleh", "ownerUid", "allowedEmails", "createdAt"]
+    },
+    "PublicGajiSlipDoc": {
+      "title": "PublicGajiSlipDoc",
+      "description": "Public single-document online salary payment receipt accessible via opaque link",
+      "type": "object",
+      "properties": {
+        "slipId": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "idSlip": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggalBayar": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "periodeMulai": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "periodeSelesai": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "namaKaryawan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Kasir", "Teknisi"] },
+        "tarifHarian": { "type": "number" },
+        "jumlahHari": { "type": "integer" },
+        "daftarTanggal": { "type": "array", "description": "Bounded list (0-31) of eligible attendance dates" },
+        "gajiPokok": { "type": "number" },
+        "bonus": { "type": "number" },
+        "keteranganBonus": { "type": "string", "maxLength": 160 },
+        "potongan": { "type": "number" },
+        "keteranganPotongan": { "type": "string", "maxLength": 160 },
+        "totalDiterima": { "type": "number" },
+        "metodeBayar": { "type": "string", "enum": ["Tunai", "Transfer Bank", "QRIS"] },
+        "bankTujuan": { "type": "string", "maxLength": 120 },
+        "catatan": { "type": "string", "maxLength": 300 },
+        "dibayarOleh": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ispNama": { "type": "string", "maxLength": 120 },
+        "ispAlamat": { "type": "string", "maxLength": 300 },
+        "ispKontak": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slipId", "ownerUid", "idSlip", "tanggalBayar", "periodeMulai", "periodeSelesai", "namaKaryawan", "role", "tarifHarian", "jumlahHari", "daftarTanggal", "gajiPokok", "bonus", "keteranganBonus", "potongan", "keteranganPotongan", "totalDiterima", "metodeBayar", "bankTujuan", "catatan", "dibayarOleh", "ispNama", "ispAlamat", "ispKontak", "updatedAt"]
     }
   },
   "firestore": {
@@ -240,6 +340,10 @@
       "schema": { "$ref": "#/entities/PengeluaranDoc" },
       "description": "Operational expenses within the workspace"
     },
+    "/workspaces/{ownerUid}/pemasukan/{inId}": {
+      "schema": { "$ref": "#/entities/PemasukanDoc" },
+      "description": "Manual additional cash-in income entries within the workspace"
+    },
     "/workspaces/{ownerUid}/pengaturan/{settingKey}": {
       "schema": { "$ref": "#/entities/PengaturanDoc" },
       "description": "Workspace configuration entries"
@@ -248,6 +352,14 @@
       "schema": { "$ref": "#/entities/AbsensiDoc" },
       "description": "Employee daily attendance records with camera photo and GPS coordinates"
     },
+    "/workspaces/{ownerUid}/tarifGaji/{staffId}": {
+      "schema": { "$ref": "#/entities/TarifGajiDoc" },
+      "description": "Daily wage rate configuration per employee within the workspace"
+    },
+    "/workspaces/{ownerUid}/gaji/{slipId}": {
+      "schema": { "$ref": "#/entities/GajiSlipDoc" },
+      "description": "Payroll slip records generated from eligible attendance"
+    },
     "/publicInvoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/PublicInvoiceDoc" },
       "description": "Non-PII single-document public invoice snapshots for customer viewing"
@@ -255,6 +367,10 @@
     "/publicLocations/{locationId}": {
       "schema": { "$ref": "#/entities/PublicLocationDoc" },
       "description": "Public single-document customer location & route snapshots for technician field dispatch"
+    },
+    "/publicGajiSlips/{slipId}": {
+      "schema": { "$ref": "#/entities/PublicGajiSlipDoc" },
+      "description": "Public single-document online salary receipt snapshots for employees"
     }
   }
 }

@@ -484,8 +484,11 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
         {
           Pelanggan: payload.Pelanggan,
           Pembayaran: payload.Pembayaran,
+          Pemasukan: payload.Pemasukan || [],
           Pengeluaran: payload.Pengeluaran,
           Absensi: payload.Absensi,
+          TarifGaji: payload.TarifGaji || [],
+          Gaji: payload.Gaji || [],
           Pengaturan: payload.Pengaturan,
           Users: payload.Users.map((u) => ({
             ID_User: u.ID_User,
@@ -500,7 +503,7 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
       );
       setBackupFeedback({
         type: 'success',
-        text: `Backup Excel 6-Sheet berhasil diunduh (${payload.Pelanggan.length} pelanggan, ${payload.Pembayaran.length} pembayaran, ${payload.Pengeluaran.length} pengeluaran, ${payload.Absensi.length} absensi, ${payload.Pengaturan.length} pengaturan, ${payload.Users.length} user).`,
+        text: `Backup Excel berhasil diunduh (${payload.Pelanggan.length} pelanggan, ${payload.Pembayaran.length} pembayaran, ${payload.Pemasukan?.length || 0} uang masuk, ${payload.Pengeluaran.length} pengeluaran, ${payload.Gaji?.length || 0} slip gaji, ${payload.Absensi.length} absensi).`,
       });
     } catch (err) {
       setBackupFeedback({ type: 'error', text: (err as Error).message });

@@ -27,6 +27,7 @@ import {
 import type {
   Pelanggan,
   Pembayaran,
+  Pemasukan,
   Pengeluaran,
   SettingsMap,
   ThemeMode,
@@ -42,6 +43,7 @@ interface DashboardViewProps {
   pelangganList: Pelanggan[];
   pembayaranList: Pembayaran[];
   pengeluaranList: Pengeluaran[];
+  pemasukanList?: Pemasukan[];
   settings: Partial<SettingsMap>;
   themeMode: ThemeMode;
   userRole: UserRole;
@@ -56,6 +58,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   pelangganList,
   pembayaranList,
   pengeluaranList,
+  pemasukanList = [],
   settings,
   themeMode,
   userRole,
@@ -72,8 +75,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     bulan === todayStr.slice(0, 7) && (Number(todayStr.slice(8, 10)) || 1) <= 10;
 
   const summary = useMemo(
-    () => computeDashboardSummary(bulan, pelangganList, pembayaranList, pengeluaranList, todayStr),
-    [bulan, pelangganList, pembayaranList, pengeluaranList, todayStr]
+    () =>
+      computeDashboardSummary(
+        bulan,
+        pelangganList,
+        pembayaranList,
+        pengeluaranList,
+        todayStr,
+        pemasukanList
+      ),
+    [bulan, pelangganList, pembayaranList, pengeluaranList, todayStr, pemasukanList]
   );
 
   const buildBrowserSummaryScript = () =>
@@ -320,7 +331,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatRupiah(summary.pemasukanPeriode)}
           </div>
           <div className="mt-2 text-xs text-[var(--text-secondary)]">
-            {summary.jumlahTransaksiPeriode} transaksi lunas
+            {summary.jumlahTransaksiPeriode} transaksi tagihan
+            {(summary.pemasukanTambahanPeriode || 0) > 0
+              ? ` · +${formatRupiah(summary.pemasukanTambahanPeriode || 0)} kas masuk`
+              : ''}
           </div>
         </div>
 

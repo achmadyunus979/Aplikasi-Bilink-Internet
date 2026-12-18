@@ -303,6 +303,39 @@ export function buildPublicLocationUrl(
   return `${origin}/?loc=${encodeURIComponent(pelangganId)}`;
 }
 
+export function buildShortGajiCode(workspaceUid: string, slipId: string): string {
+  const normalizedKey = `${String(workspaceUid || '').trim()}|${sanitizeIdPart(slipId, 64)}|gaji`;
+  const h1 = mix64Hash(normalizedKey, 0xcbf29ce484222325n);
+  const h2 = mix64Hash(`${normalizedKey}#g1`, 0x9e3779b97f4a7c15n);
+  const modulus = 62n ** 10n;
+  let combined = ((h1 ^ (h2 << 13n) ^ (h2 >> 19n)) & 0xffffffffffffffffn) % modulus;
+  let out = '';
+  for (let i = 0; i < 10; i++) {
+    out = SHORT_CODE_ALPHABET[Number(combined % 62n)] + out;
+    combined /= 62n;
+  }
+  return out;
+}
+
+export function buildPublicGajiUrl(
+  baseSetting: string | undefined,
+  slipId: string,
+  workspaceUid?: string
+): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const rawBase = (baseSetting || '').trim().replace(/\/+$/, '');
+  const hasExplicitLegacyExec =
+    Boolean(rawBase) && (rawBase.includes('?') || /\/exec$/i.test(rawBase));
+  const baseOrigin =
+    !hasExplicitLegacyExec && rawBase && /^https?:\/\//i.test(rawBase) ? rawBase : origin;
+
+  if (workspaceUid) {
+    const code = buildShortGajiCode(workspaceUid, slipId);
+    return `${baseOrigin}/g/${code}`;
+  }
+  return `${origin}/?gaji=${encodeURIComponent(slipId)}`;
+}
+
 export function isValidCoordPair(lat: unknown, lng: unknown): boolean {
   if (typeof lat !== 'number' || typeof lng !== 'number') return false;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;

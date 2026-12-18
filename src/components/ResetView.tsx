@@ -17,6 +17,8 @@ interface ResetViewProps {
   pelangganCount: number;
   pembayaranCount: number;
   pengeluaranCount: number;
+  pemasukanCount?: number;
+  gajiCount?: number;
   staffCount: number;
   onResetComplete: (deletedAllStaff: boolean) => void;
   onBackToSettings?: () => void;
@@ -31,6 +33,8 @@ export const ResetView: React.FC<ResetViewProps> = ({
   pelangganCount,
   pembayaranCount,
   pengeluaranCount,
+  pemasukanCount = 0,
+  gajiCount = 0,
   staffCount,
   onResetComplete,
   onBackToSettings,
@@ -87,7 +91,7 @@ export const ResetView: React.FC<ResetViewProps> = ({
       setPasscode('');
       setNotice({
         type: 'success',
-        text: `Reset berhasil! ${res.deletedPelanggan} pelanggan, ${res.deletedPembayaran} pembayaran, ${res.deletedPengeluaran} pengeluaran, dan ${res.deletedStaff} akun petugas dihapus. Aplikasi kini kosong dan siap digunakan dari awal.`,
+        text: `Reset berhasil! ${res.deletedPelanggan} pelanggan, ${res.deletedPembayaran} pembayaran, ${res.deletedPemasukan} uang masuk, ${res.deletedPengeluaran} pengeluaran, ${res.deletedGaji} slip gaji, dan ${res.deletedStaff} akun petugas dihapus. Aplikasi kini kosong dan siap digunakan dari awal.`,
       });
       onResetComplete(staffMode === 'delete_all');
     } catch (err) {
@@ -151,12 +155,12 @@ export const ResetView: React.FC<ResetViewProps> = ({
               Peringatan: Penghapusan Data Permanen
             </div>
             <p className="text-[var(--text-secondary)] leading-relaxed">
-              Tindakan ini akan menghapus seluruh data pelanggan, riwayat transaksi pembayaran, pengeluaran operasional, dan snapshot invoice publik di ruang kerja aktif secara permanen.
+              Tindakan ini akan menghapus seluruh data pelanggan, riwayat transaksi pembayaran, catatan uang masuk &amp; pengeluaran, slip &amp; tarif gaji, absensi, dan snapshot publik di ruang kerja aktif secara permanen.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
           <div className="p-3 rounded-lg border app-surface">
             <div className="text-[11px] text-[var(--text-muted)]">Pelanggan</div>
             <div className="text-base font-bold font-mono mt-0.5">{pelangganCount}</div>
@@ -166,8 +170,16 @@ export const ResetView: React.FC<ResetViewProps> = ({
             <div className="text-base font-bold font-mono mt-0.5">{pembayaranCount}</div>
           </div>
           <div className="p-3 rounded-lg border app-surface">
+            <div className="text-[11px] text-[var(--text-muted)]">Uang Masuk</div>
+            <div className="text-base font-bold font-mono mt-0.5">{pemasukanCount}</div>
+          </div>
+          <div className="p-3 rounded-lg border app-surface">
             <div className="text-[11px] text-[var(--text-muted)]">Pengeluaran</div>
             <div className="text-base font-bold font-mono mt-0.5">{pengeluaranCount}</div>
+          </div>
+          <div className="p-3 rounded-lg border app-surface">
+            <div className="text-[11px] text-[var(--text-muted)]">Slip Gaji</div>
+            <div className="text-base font-bold font-mono mt-0.5">{gajiCount}</div>
           </div>
           <div className="p-3 rounded-lg border app-surface">
             <div className="text-[11px] text-[var(--text-muted)]">Akun Petugas</div>

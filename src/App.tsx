@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
+  Banknote,
   BarChart3,
   BookOpen,
   Camera,
   ChevronDown,
+  Clock,
   CreditCard,
   LayoutDashboard,
   LogOut,
@@ -23,42 +25,53 @@ import {
 } from 'lucide-react';
 import { auth, testConnection } from './firebase.ts';
 import {
+  autoCloseAbsensiAt2359,
   autoIsolateOverduePelanggan,
   autoRecoverJanjiBayarPelanggan,
   checkWorkspaceHasStaff,
   ensureWorkspaceSeeded,
   findAutoIsolirTargets,
+  findAutoOffAbsensiTargets,
   findJanjiBayarRecoveryTargets,
   listAccessibleWorkspaces,
   subscribeAbsensi,
+  subscribeGaji,
   subscribePelanggan,
+  subscribePemasukan,
   subscribePembayaran,
   subscribePengaturan,
   subscribePengeluaran,
   subscribeStaffUsers,
+  subscribeTarifGaji,
   subscribeWorkspaceMeta,
   syncPublicInvoiceSnapshot,
   updatePengaturanDocs,
 } from './services/firestoreService.ts';
 import {
+  buildAbsensiOffReminderVoiceText,
   buildAttendanceVoiceText,
   buildAutoIsolirVoiceText,
   buildCustomerVoiceText,
   buildExpenseVoiceText,
   buildPaymentVoiceText,
+  buildPemasukanVoiceText,
   isCustomerPending,
   isExpensePending,
   isPaymentCustomerPending,
+  isPemasukanPending,
   markAttendanceVoiceHandled,
   markCustomerVoiceHandled,
   markExpenseVoiceHandled,
   markPaymentVoiceHandled,
+  markPemasukanVoiceHandled,
+  speakAbsensiReminderAnnouncement,
   speakAiText,
   speakAttendanceAnnouncement,
   speakAutoIsolirAnnouncement,
   speakCustomerAnnouncement,
   speakExpenseAnnouncement,
   speakPaymentAnnouncement,
+  speakPemasukanAnnouncement,
   speakWithBrowserSpeech,
   stopAiAudio,
   unlockAudioPlayback,
@@ -66,6 +79,7 @@ import {
   wasCustomerVoiceHandled,
   wasExpenseVoiceHandled,
   wasPaymentVoiceHandled,
+  wasPemasukanVoiceHandled,
   type AttendanceVoiceEvent,
 } from './utils/aiVoice.ts';
 import {
@@ -77,11 +91,13 @@ import { buildShortInvoiceCode, formatShortDateId, getCurrentMonth, getTodayDate
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
 import { PublicLocationView } from './components/PublicLocationView.tsx';
+import { PublicGajiSlipView } from './components/PublicGajiSlipView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { PembayaranView } from './components/PembayaranView.tsx';
 import { TagihanWaView } from './components/TagihanWaView.tsx';
 import { PelangganView } from './components/PelangganView.tsx';
 import { AbsensiView } from './components/AbsensiView.tsx';
+import { GajiView } from './components/GajiView.tsx';
 import { PengeluaranLaporanView } from './components/PengeluaranLaporanView.tsx';
 import { PanduanView } from './components/PanduanView.tsx';
 import { PengaturanView } from './components/PengaturanView.tsx';
@@ -95,10 +111,13 @@ import {
 } from './components/OfflineIndicator.tsx';
 import type {
   AbsensiRecord,
+  GajiSlip,
   Pelanggan,
+  Pemasukan,
   Pembayaran,
   Pengeluaran,
   SettingsMap,
+  TarifGaji,
   ThemeMode,
   UserAccount,
   UserRole,
@@ -111,6 +130,7 @@ type NavKey =
   | 'tagihan'
   | 'pelanggan'
   | 'absensi'
+  | 'gaji'
   | 'petugas'
   | 'keuangan'
   | 'laporan'
@@ -154,6 +174,7 @@ const VALID_NAV_KEYS: NavKey[] = [
   'tagihan',
   'pelanggan',
   'absensi',
+  'gaji',
   'petugas',
   'keuangan',
   'laporan',
@@ -263,6 +284,23 @@ function clearStaffSession(fbUid: string): void {
   safeStorageRemove(`${NAV_STORAGE_PREFIX}${fbUid}`);
 }
 
+function getInitialGajiRoute(): { active: boolean; slipId: string } {
+  if (typeof window === 'undefined') {
+    return { active: false, slipId: '' };
+  }
+  const path = window.location.pathname;
+  const gajiMatch = path.match(/(?:^|\/)g\/([a-zA-Z0-9_-]{3,128})\/?$/);
+  if (gajiMatch) {
+    return { active: true, slipId: gajiMatch[1] };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const gajiParam = params.get('gaji') || '';
+  if (gajiParam && !params.has('app')) {
+    return { active: true, slipId: gajiParam };
+  }
+  return { active: false, slipId: '' };
+}
+
 function getInitialLocationRoute(): { active: boolean; locationId: string } {
   if (typeof window === 'undefined') {
     return { active: false, locationId: '' };
@@ -331,9 +369,16 @@ export default function App() {
   const [pembayaranList, setPembayaranList] = useState<Pembayaran[]>([]);
   const [pelangganLoadedUid, setPelangganLoadedUid] = useState('');
   const [pembayaranLoadedUid, setPembayaranLoadedUid] = useState('');
+  const [absensiLoadedUid, setAbsensiLoadedUid] = useState('');
   const [todayTick, setTodayTick] = useState(() => getTodayDate());
+  const [clockTimeTick, setClockTimeTick] = useState(() => {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
   const autoIsolirRunningRef = useRef(false);
   const autoIsolirLastSigRef = useRef('');
+  const autoOffRunningRef = useRef(false);
+  const autoOffLastSigRef = useRef('');
   const janjiRecoverRunningRef = useRef(false);
   const janjiRecoverLastSigRef = useRef('');
   const isolirSummaryNotifiedKeyRef = useRef('');
@@ -345,7 +390,19 @@ export default function App() {
     count: number;
     dateStr: string;
   } | null>(null);
+  const [clockOutReminderAlert, setClockOutReminderAlert] = useState<{
+    title: string;
+    message: string;
+    voiceText: string;
+    dateStr: string;
+  } | null>(null);
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
+  const [pemasukanList, setPemasukanList] = useState<Pemasukan[]>([]);
+  const [tarifGajiList, setTarifGajiList] = useState<TarifGaji[]>([]);
+  const [gajiList, setGajiList] = useState<GajiSlip[]>([]);
+  const [gajiToast, setGajiToast] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
   const [absensiList, setAbsensiList] = useState<AbsensiRecord[]>([]);
   const [absensiSyncError, setAbsensiSyncError] = useState('');
   const [staffUsers, setStaffUsers] = useState<UserAccount[]>([]);
@@ -377,6 +434,7 @@ export default function App() {
   const [preselectedCustomer, setPreselectedCustomer] = useState<Pelanggan | null>(null);
   const [publicInvoice, setPublicInvoice] = useState<InvoiceRouteState>(getInitialInvoiceRoute);
   const [publicLocation, setPublicLocation] = useState(getInitialLocationRoute);
+  const [publicGaji, setPublicGaji] = useState(getInitialGajiRoute);
   const [welcomeNotice, setWelcomeNotice] = useState<WelcomeNoticeState | null>(null);
   const network = useNetworkAccess();
   const settingsRef = useRef<Partial<SettingsMap>>(settings);
@@ -444,6 +502,7 @@ export default function App() {
     const handlePopState = () => {
       setPublicInvoice(getInitialInvoiceRoute());
       setPublicLocation(getInitialLocationRoute());
+      setPublicGaji(getInitialGajiRoute());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -559,8 +618,13 @@ export default function App() {
         setPelangganList([]);
         setPembayaranList([]);
         setPengeluaranList([]);
+        setPemasukanList([]);
+        setTarifGajiList([]);
+        setGajiList([]);
         setAbsensiList([]);
+        setAbsensiLoadedUid('');
         setAbsensiSyncError('');
+        setClockOutReminderAlert(null);
         setStaffUsers([]);
         setAuthReady(true);
         return;
@@ -889,6 +953,7 @@ export default function App() {
       (nextList) => {
         if (!absensiInitialized) {
           absensiInitialized = true;
+          setAbsensiLoadedUid(uid);
           prevAbsensiMap = new Map(nextList.map((item) => [item.ID_Absensi, item]));
           setAbsensiList(nextList);
           return;
@@ -973,37 +1038,226 @@ export default function App() {
       setAbsensiSyncError
     );
 
+    let pemasukanInitialized = false;
+    let prevPemasukanIds = new Set<string>();
+    const unsub7 = subscribePemasukan(uid, (nextList) => {
+      if (!pemasukanInitialized) {
+        pemasukanInitialized = true;
+        prevPemasukanIds = new Set(nextList.map((item) => item.ID_Pemasukan));
+        setPemasukanList(nextList);
+        return;
+      }
+
+      const newIncomes = nextList.filter((item) => !prevPemasukanIds.has(item.ID_Pemasukan));
+      prevPemasukanIds = new Set(nextList.map((item) => item.ID_Pemasukan));
+      setPemasukanList(nextList);
+
+      if (newIncomes.length === 0) return;
+
+      const curSettings = settingsRef.current;
+      if (curSettings.AI_VOICE_ENABLED === 'false') return;
+      const voiceName = curSettings.AI_VOICE_NAME || 'Kore';
+      const engine = curSettings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+
+      const remoteIncomes = newIncomes.filter((inc) => {
+        if (wasPemasukanVoiceHandled(inc.ID_Pemasukan)) return false;
+        if (isPemasukanPending(inc.Tanggal, inc.Kategori, inc.Nominal)) {
+          markPemasukanVoiceHandled([inc.ID_Pemasukan]);
+          return false;
+        }
+        return true;
+      });
+
+      if (remoteIncomes.length === 0) return;
+      markPemasukanVoiceHandled(remoteIncomes.map((i) => i.ID_Pemasukan));
+
+      if (remoteIncomes.length > 3) {
+        const total = remoteIncomes.reduce((sum, i) => sum + (Number(i.Nominal) || 0), 0);
+        void speakPemasukanAnnouncement(
+          `Perhatian, terdapat ${remoteIncomes.length} catatan uang masuk baru sebesar ${total} rupiah.`,
+          voiceName,
+          engine
+        );
+        return;
+      }
+
+      for (const inc of remoteIncomes) {
+        const text = buildPemasukanVoiceText({
+          kategori: inc.Kategori,
+          keterangan: inc.Keterangan,
+          nominal: inc.Nominal,
+          metodeBayar: inc.Metode_Bayar,
+          isRemote: true,
+        });
+        void speakPemasukanAnnouncement(text, voiceName, engine);
+      }
+    });
+
+    const unsub8 =
+      user.Role === 'Admin'
+        ? subscribeTarifGaji(uid, setTarifGajiList)
+        : (() => {
+            setTarifGajiList([]);
+            return () => {};
+          })();
+
+    const unsub9 = subscribeGaji(uid, (nextList) => {
+      setGajiList(
+        user.Role === 'Admin'
+          ? nextList
+          : nextList.filter((slip) => slip.ID_User === user.ID_User)
+      );
+    });
+
     return () => {
       setPelangganLoadedUid('');
       setPembayaranLoadedUid('');
+      setAbsensiLoadedUid('');
       autoIsolirLastSigRef.current = '';
+      autoOffLastSigRef.current = '';
       janjiRecoverLastSigRef.current = '';
       isolirSummaryNotifiedKeyRef.current = '';
       setAutoIsolirAlert(null);
+      setClockOutReminderAlert(null);
       unsub1();
       unsub2();
       unsub3();
       unsub4();
       unsub5();
       unsub6();
+      unsub7();
+      unsub8();
+      unsub9();
     };
-  }, [firebaseUser?.uid, user?.ID_User, activeWorkspaceUid]);
+  }, [firebaseUser?.uid, user?.ID_User, user?.Role, activeWorkspaceUid]);
 
-  // Keep today's date fresh across midnight or tab reactivation
+  // Keep today's date & current HH:mm fresh across midnight or tab reactivation
   useEffect(() => {
-    const syncDate = () => {
-      const next = getTodayDate();
-      setTodayTick((prev) => (prev === next ? prev : next));
+    const syncClock = () => {
+      const nextDate = getTodayDate();
+      const d = new Date();
+      const nextHHMM = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      setTodayTick((prev) => (prev === nextDate ? prev : nextDate));
+      setClockTimeTick((prev) => (prev === nextHHMM ? prev : nextHHMM));
     };
-    const timer = window.setInterval(syncDate, 60_000);
-    window.addEventListener('focus', syncDate);
-    document.addEventListener('visibilitychange', syncDate);
+    const timer = window.setInterval(syncClock, 30_000);
+    window.addEventListener('focus', syncClock);
+    document.addEventListener('visibilitychange', syncClock);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', syncDate);
-      document.removeEventListener('visibilitychange', syncDate);
+      window.removeEventListener('focus', syncClock);
+      document.removeEventListener('visibilitychange', syncClock);
     };
   }, []);
+
+  // Auto-Off Absensi at 23:59 (and unclosed past days) + AI Clock-Out Reminder
+  useEffect(() => {
+    if (
+      !firebaseUser ||
+      !user ||
+      !activeWorkspaceUid ||
+      network.status !== 'online' ||
+      absensiLoadedUid !== activeWorkspaceUid
+    ) {
+      return;
+    }
+
+    const autoOffTargets = findAutoOffAbsensiTargets(absensiList, todayTick, clockTimeTick);
+    if (autoOffTargets.length > 0) {
+      const sig = `${activeWorkspaceUid}:${todayTick}:${autoOffTargets
+        .map((t) => t.ID_Absensi)
+        .sort()
+        .join(',')}`;
+      if (!autoOffRunningRef.current && autoOffLastSigRef.current !== sig) {
+        autoOffRunningRef.current = true;
+        autoOffLastSigRef.current = sig;
+        for (const t of autoOffTargets) {
+          markAttendanceVoiceHandled(`keluar:${t.ID_Absensi}`);
+        }
+        void autoCloseAbsensiAt2359(activeWorkspaceUid, autoOffTargets).finally(() => {
+          autoOffRunningRef.current = false;
+        });
+      }
+    }
+
+    const myTodayRec = absensiList.find(
+      (r) => r.Tanggal === todayTick && r.ID_User === user.ID_User
+    );
+    if (
+      !myTodayRec ||
+      !myTodayRec.Jam_Masuk ||
+      Boolean(myTodayRec.Jam_Pulang) ||
+      myTodayRec.Status_Kehadiran === 'Izin' ||
+      myTodayRec.Status_Kehadiran === 'Sakit'
+    ) {
+      setClockOutReminderAlert((prev) => (prev ? null : prev));
+      return;
+    }
+
+    const reminderMenit = Math.max(
+      0,
+      Math.min(120, Number(settings.ABSENSI_PENGINGAT_PULANG_MENIT ?? 15) || 0)
+    );
+    if (reminderMenit <= 0 || clockTimeTick >= '23:59') return;
+
+    const jamPulangTarget = /^\d{2}:\d{2}$/.test(settings.ABSENSI_JAM_PULANG || '')
+      ? String(settings.ABSENSI_JAM_PULANG)
+      : '17:00';
+    const [nowH, nowM] = clockTimeTick.split(':').map(Number);
+    const [pulH, pulM] = jamPulangTarget.split(':').map(Number);
+    const nowMin = (nowH || 0) * 60 + (nowM || 0);
+    const pulangMin = (pulH || 17) * 60 + (pulM || 0);
+
+    if (nowMin < pulangMin - reminderMenit) return;
+
+    const storageKey = `netbill_off_rem_${activeWorkspaceUid}_${todayTick}_${user.ID_User}`;
+    if (safeStorageGet(storageKey) === jamPulangTarget) return;
+
+    safeStorageSet(storageKey, jamPulangTarget);
+    const sisaMenit = Math.max(0, pulangMin - nowMin);
+    const voiceText = buildAbsensiOffReminderVoiceText({
+      nama: user.Nama_Lengkap,
+      jamPulangTarget,
+      sisaMenit,
+    });
+
+    setClockOutReminderAlert({
+      title:
+        sisaMenit > 0
+          ? `Pengingat Absen Pulang (${sisaMenit} menit lagi)`
+          : `Jam Pulang (${jamPulangTarget}) Sudah Tiba`,
+      message:
+        sisaMenit > 0
+          ? `Halo ${user.Nama_Lengkap}, jadwal pulang pukul ${jamPulangTarget} sebentar lagi. Segera lakukan absen pulang setelah selesai bertugas sebelum sistem melakukan auto-off pukul 23:59.`
+          : `Halo ${user.Nama_Lengkap}, waktu kerja sudah mencapai jadwal pulang (${jamPulangTarget}). Silakan lakukan absen pulang sekarang sebelum ditutup otomatis pukul 23:59.`,
+      voiceText,
+      dateStr: todayTick,
+    });
+
+    if (settings.AI_VOICE_ENABLED !== 'false') {
+      const voiceName = settings.AI_VOICE_NAME || 'Kore';
+      const engine = settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini';
+      const delayMs = welcomeNotice?.voiceStatus === 'speaking' ? 2800 : 250;
+      window.setTimeout(() => {
+        void speakAbsensiReminderAnnouncement(voiceText, voiceName, engine);
+      }, delayMs);
+    }
+  }, [
+    firebaseUser,
+    user,
+    activeWorkspaceUid,
+    network.status,
+    absensiLoadedUid,
+    absensiList,
+    todayTick,
+    clockTimeTick,
+    settings.ABSENSI_JAM_PULANG,
+    settings.ABSENSI_PENGINGAT_PULANG_MENIT,
+    settings.AI_VOICE_ENABLED,
+    settings.AI_VOICE_NAME,
+    settings.AI_VOICE_ENGINE,
+    welcomeNotice?.voiceStatus,
+  ]);
 
   // Auto-isolate Aktif customers past due date if unpaid and without an active Janji Bayar
   useEffect(() => {
@@ -1346,8 +1600,13 @@ export default function App() {
     setPelangganList([]);
     setPembayaranList([]);
     setPengeluaranList([]);
+    setPemasukanList([]);
+    setTarifGajiList([]);
+    setGajiList([]);
     setAbsensiList([]);
+    setAbsensiLoadedUid('');
     setAbsensiSyncError('');
+    setClockOutReminderAlert(null);
     setStaffUsers([]);
     setSelectedWorkspaceUid(nextUid);
     setActiveNav('dashboard');
@@ -1358,6 +1617,7 @@ export default function App() {
     stopAiAudio();
     stopBackgroundRuntime();
     setWelcomeNotice(null);
+    setClockOutReminderAlert(null);
     if (firebaseUser) {
       clearStaffSession(firebaseUser.uid);
     }
@@ -1371,6 +1631,7 @@ export default function App() {
     stopAiAudio();
     stopBackgroundRuntime();
     setWelcomeNotice(null);
+    setClockOutReminderAlert(null);
     if (firebaseUser) {
       clearStaffSession(firebaseUser.uid);
       safeStorageRemove(`netbill_ws_${firebaseUser.uid}`);
@@ -1398,6 +1659,7 @@ export default function App() {
       { key: 'tagihan', label: 'Tagihan WA', icon: MessageCircle, roles: ['Admin', 'Kasir'] },
       { key: 'pelanggan', label: 'Pelanggan', icon: Users, roles: ['Admin', 'Teknisi'] },
       { key: 'absensi', label: 'Absensi', icon: Camera, roles: ['Admin', 'Kasir', 'Teknisi'] },
+      { key: 'gaji', label: 'Gaji', icon: Banknote, roles: ['Admin', 'Kasir', 'Teknisi'] },
       { key: 'petugas', label: 'Username Petugas', icon: UserCog, roles: ['Admin'] },
       { key: 'keuangan', label: 'Keuangan', icon: Wallet, roles: ['Admin'] },
       { key: 'laporan', label: 'Laporan', icon: BarChart3, roles: ['Admin'] },
@@ -1462,6 +1724,11 @@ export default function App() {
         trxId={publicInvoice.trxId}
       />
     );
+  }
+
+  // Public Online Salary Slip (/g/<code> or ?gaji=<code>) view accessible without authentication
+  if (publicGaji.active && publicGaji.slipId) {
+    return <PublicGajiSlipView shortSlipId={publicGaji.slipId} />;
   }
 
   if (!authReady) {
@@ -1911,6 +2178,75 @@ export default function App() {
             </div>
           )}
 
+          {clockOutReminderAlert && (
+            <div className="mb-6 p-4 rounded-xl border border-sky-500/40 bg-sky-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-sky-700 dark:text-sky-300">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>{clockOutReminderAlert.title}</span>
+                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                    · {formatShortDateId(clockOutReminderAlert.dateStr)}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {clockOutReminderAlert.message}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudioPlayback();
+                    void speakAbsensiReminderAnnouncement(
+                      clockOutReminderAlert.voiceText,
+                      settings.AI_VOICE_NAME || 'Kore',
+                      settings.AI_VOICE_ENGINE === 'browser' ? 'browser' : 'gemini'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-surface text-xs font-semibold hover:opacity-85 cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Putar Suara</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('absensi')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <span>Buka Absensi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClockOutReminderAlert(null)}
+                  aria-label="Tutup pengingat absen pulang"
+                  className="p-1.5 rounded-lg border app-surface text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {gajiToast && (
+            <div
+              className={`mb-6 p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 no-print ${
+                gajiToast.type === 'success'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+              }`}
+            >
+              <span>{gajiToast.text}</span>
+              <button
+                type="button"
+                onClick={() => setGajiToast(null)}
+                className="p-1 rounded-lg hover:opacity-75 cursor-pointer"
+                aria-label="Tutup notifikasi"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {activeNav === 'dashboard' && (
             <DashboardView
               ownerUid={ownerUid}
@@ -1919,6 +2255,7 @@ export default function App() {
               pelangganList={pelangganList}
               pembayaranList={pembayaranList}
               pengeluaranList={pengeluaranList}
+              pemasukanList={pemasukanList}
               settings={settings}
               themeMode={themeMode}
               userRole={user.Role}
@@ -1991,6 +2328,28 @@ export default function App() {
             />
           )}
 
+          {activeNav === 'gaji' && (
+            <GajiView
+              workspaceUid={ownerUid}
+              currentUser={user}
+              staffList={staffUsers}
+              absensiList={absensiList}
+              tarifList={user.Role === 'Admin' ? tarifGajiList : []}
+              gajiList={
+                user.Role === 'Admin'
+                  ? gajiList
+                  : gajiList.filter((slip) => slip.ID_User === user.ID_User)
+              }
+              allExpenses={pengeluaranList}
+              settings={settings as SettingsMap}
+              onNotify={(msg, type = 'success') => {
+                setGajiToast({ type, text: msg });
+                window.setTimeout(() => setGajiToast(null), 5000);
+              }}
+              onGoToPengeluaran={user.Role === 'Admin' ? () => setActiveNav('keuangan') : undefined}
+            />
+          )}
+
           {activeNav === 'petugas' && user.Role === 'Admin' && (
             <PetugasView
               ownerUid={ownerUid}
@@ -2009,6 +2368,7 @@ export default function App() {
               onBulanChange={setBulan}
               allExpenses={pengeluaranList}
               allTransactions={pembayaranList}
+              allPemasukan={pemasukanList}
               customers={pelangganList}
               settings={settings}
             />
@@ -2023,6 +2383,7 @@ export default function App() {
               onBulanChange={setBulan}
               allExpenses={pengeluaranList}
               allTransactions={pembayaranList}
+              allPemasukan={pemasukanList}
               customers={pelangganList}
               settings={settings}
             />
@@ -2062,12 +2423,17 @@ export default function App() {
               pelangganCount={pelangganList.length}
               pembayaranCount={pembayaranList.length}
               pengeluaranCount={pengeluaranList.length}
+              pemasukanCount={pemasukanList.length}
+              gajiCount={gajiList.length}
               staffCount={staffUsers.length}
               onBackToSettings={() => setActiveNav('pengaturan')}
               onResetComplete={(deletedAllStaff) => {
                 setPelangganList([]);
                 setPembayaranList([]);
                 setPengeluaranList([]);
+                setPemasukanList([]);
+                setTarifGajiList([]);
+                setGajiList([]);
                 setAbsensiList([]);
                 setPreselectedCustomer(null);
                 const freshMonth = getCurrentMonth();
@@ -2098,6 +2464,7 @@ export default function App() {
               pelangganList={pelangganList}
               pembayaranList={pembayaranList}
               pengeluaranList={pengeluaranList}
+              pemasukanList={pemasukanList}
               settings={settings}
               themeMode={themeMode}
               userRole={user.Role}

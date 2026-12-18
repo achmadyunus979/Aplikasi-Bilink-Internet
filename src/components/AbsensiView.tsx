@@ -152,6 +152,10 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
     ? String(settings.ABSENSI_JAM_PULANG)
     : '17:00';
   const toleransiMenit = Math.max(0, Math.min(180, Number(settings.ABSENSI_TOLERANSI_MENIT ?? 15) || 0));
+  const pengingatPulangMenit = Math.max(
+    0,
+    Math.min(120, Number(settings.ABSENSI_PENGINGAT_PULANG_MENIT ?? 15) || 0)
+  );
   const globalLocationMode: AttendanceLocationMode =
     settings.ABSENSI_LOKASI_MODE === 'wajib' ? 'wajib' : 'bebas';
   const officeLocationName = settings.ABSENSI_LOKASI_NAMA || 'Kantor Pusat';
@@ -701,6 +705,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
   const [cfgJamMasuk, setCfgJamMasuk] = useState(jamMasukJadwal);
   const [cfgJamPulang, setCfgJamPulang] = useState(jamPulangJadwal);
   const [cfgToleransi, setCfgToleransi] = useState(String(toleransiMenit));
+  const [cfgPengingatPulang, setCfgPengingatPulang] = useState(String(pengingatPulangMenit));
   const [cfgMode, setCfgMode] = useState<AttendanceLocationMode>(globalLocationMode);
   const [cfgLokasiNama, setCfgLokasiNama] = useState(officeLocationName);
   const [cfgLat, setCfgLat] = useState(officeLat !== null ? String(officeLat) : '');
@@ -713,6 +718,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
     setCfgJamMasuk(jamMasukJadwal);
     setCfgJamPulang(jamPulangJadwal);
     setCfgToleransi(String(toleransiMenit));
+    setCfgPengingatPulang(String(pengingatPulangMenit));
     setCfgMode(globalLocationMode);
     setCfgLokasiNama(officeLocationName);
     setCfgLat(officeLat !== null ? String(officeLat) : '');
@@ -723,6 +729,7 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
     jamMasukJadwal,
     jamPulangJadwal,
     toleransiMenit,
+    pengingatPulangMenit,
     globalLocationMode,
     officeLocationName,
     officeLat,
@@ -779,6 +786,9 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
         ABSENSI_JAM_MASUK: /^\d{2}:\d{2}$/.test(cfgJamMasuk) ? cfgJamMasuk : '08:00',
         ABSENSI_JAM_PULANG: /^\d{2}:\d{2}$/.test(cfgJamPulang) ? cfgJamPulang : '17:00',
         ABSENSI_TOLERANSI_MENIT: String(Math.max(0, Math.min(180, Number(cfgToleransi) || 0))),
+        ABSENSI_PENGINGAT_PULANG_MENIT: String(
+          Math.max(0, Math.min(120, Number(cfgPengingatPulang) || 0))
+        ),
         ABSENSI_LOKASI_MODE: cfgMode,
         ABSENSI_LOKASI_NAMA: cfgLokasiNama.trim() || 'Kantor Pusat',
         ABSENSI_LOKASI_LAT: hasCfgCoords ? String(Number(parsedCfgLat.toFixed(6))) : '',
@@ -918,7 +928,11 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
                 {jamMasukJadwal} – {jamPulangJadwal}
               </div>
               <div className="text-xs text-[var(--text-secondary)]">
-                Toleransi terlambat: <span className="font-semibold">{toleransiMenit} menit</span>
+                Toleransi: <span className="font-semibold">{toleransiMenit} mnt</span> · Auto-Off{' '}
+                <span className="font-mono font-semibold">23:59</span>
+                {pengingatPulangMenit > 0
+                  ? ` · Pengingat AI ${pengingatPulangMenit} mnt sblm pulang`
+                  : ''}
               </div>
             </div>
 
@@ -1017,7 +1031,12 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
                       Absen Pulang
                     </span>
                     <span className="text-sm font-mono font-bold">
-                      {todayRecord.Jam_Pulang || 'Tidak perlu absen pulang'}
+                      {todayRecord.Jam_Pulang
+                        ? todayRecord.Jam_Pulang === '23:59' &&
+                          todayRecord.Catatan.includes('Off otomatis sistem')
+                          ? '23:59 (Auto-Off)'
+                          : todayRecord.Jam_Pulang
+                        : 'Tidak perlu absen pulang'}
                     </span>
                   </div>
                   {todayRecord.Foto_Pulang ? (
@@ -1028,8 +1047,11 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
                       onClick={() => setPhotoModalRecord(todayRecord)}
                     />
                   ) : (
-                    <div className="h-52 rounded-lg border border-dashed border-[var(--border-hairline)] flex items-center justify-center text-xs text-[var(--text-muted)]">
-                      Status {todayRecord.Status_Kehadiran}
+                    <div className="h-52 rounded-lg border border-dashed border-[var(--border-hairline)] flex items-center justify-center text-xs text-[var(--text-muted)] text-center px-4">
+                      {todayRecord.Jam_Pulang === '23:59' &&
+                      todayRecord.Catatan.includes('Off otomatis sistem')
+                        ? 'Ditutup otomatis oleh sistem pada 23:59'
+                        : `Status ${todayRecord.Status_Kehadiran}`}
                     </div>
                   )}
                   <div className="text-xs text-[var(--text-secondary)] flex items-center justify-between gap-2 flex-wrap">
@@ -1550,7 +1572,15 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
                         <td className="py-3 px-4 font-mono whitespace-nowrap">
                           <div>Masuk: {rec.Jam_Masuk || '-'}</div>
                           <div className="text-[var(--text-muted)]">
-                            Pulang: {rec.Jam_Pulang || '-'}
+                            Pulang:{' '}
+                            {rec.Jam_Pulang === '23:59' &&
+                            rec.Catatan.includes('Off otomatis sistem') ? (
+                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                23:59 (Auto-Off)
+                              </span>
+                            ) : (
+                              rec.Jam_Pulang || '-'
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-4">
@@ -1686,6 +1716,29 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
                     onChange={(e) => setCfgToleransi(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border app-surface-muted text-xs font-mono outline-none"
                   />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Notifikasi AI Pengingat Jam Pulang &amp; Auto-Off 23:59
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  <select
+                    value={cfgPengingatPulang}
+                    onChange={(e) => setCfgPengingatPulang(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border app-surface-muted text-xs font-medium outline-none"
+                  >
+                    <option value="0">Nonaktifkan pengingat suara AI</option>
+                    <option value="5">5 menit sebelum jam pulang</option>
+                    <option value="10">10 menit sebelum jam pulang</option>
+                    <option value="15">15 menit sebelum jam pulang (Disarankan)</option>
+                    <option value="30">30 menit sebelum jam pulang</option>
+                    <option value="60">60 menit sebelum jam pulang</option>
+                  </select>
+                  <div className="text-[11px] text-[var(--text-muted)] leading-relaxed p-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5">
+                    Sistem otomatis mencatat <strong>Auto-Off pukul 23:59</strong> apabila petugas yang sudah absen masuk lupa melakukan absen pulang hingga tengah malam.
+                  </div>
                 </div>
               </div>
 

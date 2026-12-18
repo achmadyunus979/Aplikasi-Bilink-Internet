@@ -65,6 +65,76 @@ export interface Pengeluaran {
   Nominal: number;
 }
 
+export interface Pemasukan {
+  ID_Pemasukan: string;
+  Tanggal: string;
+  Kategori: string;
+  Keterangan: string;
+  Metode_Bayar: PaymentMethod;
+  Nominal: number;
+}
+
+export interface TarifGaji {
+  ID_User: string;
+  Nama_Karyawan: string;
+  Tarif_Harian: number;
+  No_WA: string;
+  Catatan: string;
+  Updated_By?: string;
+}
+
+export interface GajiSlip {
+  ID_Slip: string;
+  Tanggal_Bayar: string;
+  Periode_Mulai: string;
+  Periode_Selesai: string;
+  ID_User: string;
+  Nama_Karyawan: string;
+  Role: UserRole;
+  No_WA: string;
+  Tarif_Harian: number;
+  Jumlah_Hari: number;
+  Tanggal_Absensi: string[];
+  Gaji_Pokok: number;
+  Bonus: number;
+  Keterangan_Bonus: string;
+  Potongan: number;
+  Keterangan_Potongan: string;
+  Total_Gaji: number;
+  Metode_Bayar: PaymentMethod;
+  Bank_Tujuan: string;
+  Catatan: string;
+  ID_Pengeluaran: string;
+  Dibayar_Oleh: string;
+}
+
+export interface PublicGajiSlipData {
+  slipId: string;
+  ownerUid: string;
+  idSlip: string;
+  tanggalBayar: string;
+  periodeMulai: string;
+  periodeSelesai: string;
+  namaKaryawan: string;
+  role: UserRole;
+  tarifHarian: number;
+  jumlahHari: number;
+  daftarTanggal: string[];
+  gajiPokok: number;
+  bonus: number;
+  keteranganBonus: string;
+  potongan: number;
+  keteranganPotongan: string;
+  totalDiterima: number;
+  metodeBayar: PaymentMethod;
+  bankTujuan: string;
+  catatan: string;
+  dibayarOleh: string;
+  ispNama: string;
+  ispAlamat: string;
+  ispKontak: string;
+}
+
 export interface BankAccount {
   bank: string;
   noRek: string;
@@ -103,6 +173,7 @@ export interface SettingsMap {
   ABSENSI_LOKASI_LNG: string;
   ABSENSI_RADIUS_METER: string;
   ABSENSI_BEBAS_LOKASI_USERS: string;
+  ABSENSI_PENGINGAT_PULANG_MENIT: string;
   [key: string]: string;
 }
 
@@ -141,6 +212,8 @@ export interface DashboardSummary {
   pelangganIsolir: number;
   pelangganNonaktif: number;
   pemasukanPeriode: number;
+  pemasukanTagihanPeriode?: number;
+  pemasukanTambahanPeriode?: number;
   jumlahTransaksiPeriode: number;
   totalPengeluaranPeriode: number;
   totalTunggakan: number;
