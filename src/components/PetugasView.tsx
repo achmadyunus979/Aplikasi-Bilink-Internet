@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, EyeOff, KeyRound, RefreshCw, Search, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, Eye, EyeOff, KeyRound, Pencil, RefreshCw, Search, Trash2, UserPlus, X } from 'lucide-react';
 import {
   createStaffUserDoc,
   decryptStaffPassword,
@@ -8,6 +8,7 @@ import {
   getDefaultPasswordForStaff,
   provisionMissingStaffPasswordsDoc,
   toggleStaffStatusDoc,
+  updateStaffNameDoc,
   updateStaffPasswordDoc,
 } from '../services/firestoreService.ts';
 import type { UserAccount, UserRole } from '../types.ts';
@@ -41,6 +42,9 @@ export const PetugasView: React.FC<PetugasViewProps> = ({
   const [updatingPassword, setUpdatingPassword] = useState(false);
   const [provisioningMissing, setProvisioningMissing] = useState(false);
   const [modalError, setModalError] = useState('');
+  const [editingNameId, setEditingNameId] = useState<string | null>(null);
+  const [editingNameValue, setEditingNameValue] = useState('');
+  const [savingName, setSavingName] = useState(false);
 
   const [newUser, setNewUser] = useState({
     Username: '',
@@ -227,6 +231,47 @@ export const PetugasView: React.FC<PetugasViewProps> = ({
       });
     } catch (err) {
       setNotice({ type: 'error', text: (err as Error).message });
+    }
+  };
+
+  const startEditName = (u: UserAccount) => {
+    if (!isAdmin || savingName) return;
+    setNotice(null);
+    setEditingNameId(u.ID_User);
+    setEditingNameValue(u.Nama_Lengkap);
+  };
+
+  const cancelEditName = () => {
+    if (savingName) return;
+    setEditingNameId(null);
+    setEditingNameValue('');
+  };
+
+  const handleSaveName = async (u: UserAccount) => {
+    if (!isAdmin || savingName) return;
+    const trimmed = editingNameValue.trim();
+    if (!trimmed) {
+      setNotice({ type: 'error', text: 'Nama lengkap tidak boleh kosong.' });
+      return;
+    }
+    if (trimmed === u.Nama_Lengkap) {
+      cancelEditName();
+      return;
+    }
+    setNotice(null);
+    setSavingName(true);
+    try {
+      const savedName = await updateStaffNameDoc(ownerUid, u, trimmed);
+      setEditingNameId(null);
+      setEditingNameValue('');
+      setNotice({
+        type: 'success',
+        text: `Nama lengkap @${u.Username} berhasil diperbarui menjadi "${savedName}".`,
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: (err as Error).message || 'Gagal memperbarui nama lengkap.' });
+    } finally {
+      setSavingName(false);
     }
   };
 
@@ -451,7 +496,66 @@ export const PetugasView: React.FC<PetugasViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-3">{u.Nama_Lengkap}</td>
+                    <td className="py-3 px-3">
+                      {isAdmin && editingNameId === u.ID_User ? (
+                        <div className="flex items-center gap-1.5 min-w-[180px]">
+                          <input
+                            type="text"
+                            value={editingNameValue}
+                            onChange={(e) => setEditingNameValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveName(u);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelEditName();
+                              }
+                            }}
+                            maxLength={120}
+                            autoFocus
+                            disabled={savingName}
+                            aria-label={`Edit nama lengkap @${u.Username}`}
+                            className="w-full min-w-[120px] px-2 py-1 rounded-md border border-emerald-500/60 app-surface-muted text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveName(u)}
+                            disabled={savingName}
+                            aria-label={`Simpan nama lengkap @${u.Username}`}
+                            title="Simpan"
+                            className="p-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelEditName}
+                            disabled={savingName}
+                            aria-label={`Batal edit nama lengkap @${u.Username}`}
+                            title="Batal"
+                            className="p-1 rounded-md border app-surface-muted text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : isAdmin ? (
+                        <div className="inline-flex items-center gap-1.5 group">
+                          <span>{u.Nama_Lengkap}</span>
+                          <button
+                            type="button"
+                            onClick={() => startEditName(u)}
+                            aria-label={`Edit nama lengkap @${u.Username}`}
+                            title={`Edit nama lengkap @${u.Username}`}
+                            className="p-1 rounded-md text-[var(--text-muted)] hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-[var(--bg-surface-muted)] cursor-pointer transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span>{u.Nama_Lengkap}</span>
+                      )}
+                    </td>
                     <td className="py-3 px-3 font-medium">{u.Role}</td>
                     <td className="py-3 px-3 whitespace-nowrap">
                       {isAdmin && u.Password_Cipher ? (

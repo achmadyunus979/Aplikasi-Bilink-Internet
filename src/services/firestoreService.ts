@@ -2456,6 +2456,30 @@ export async function toggleStaffStatusDoc(
   }
 }
 
+export async function updateStaffNameDoc(
+  ownerUid: string,
+  user: UserAccount,
+  newName: string
+): Promise<string> {
+  const cleanName = cleanStr(newName, 120);
+  if (cleanName.length < 1) {
+    throw new Error('Nama lengkap tidak boleh kosong.');
+  }
+  if (cleanName === user.Nama_Lengkap) {
+    return cleanName;
+  }
+  const path = `workspaces/${ownerUid}/staff/${user.ID_User}`;
+  try {
+    await updateDoc(doc(db, 'workspaces', ownerUid, 'staff', user.ID_User), {
+      namaLengkap: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanName;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteStaffDoc(ownerUid: string, idUser: string): Promise<void> {
   const path = `workspaces/${ownerUid}/staff/${idUser}`;
   try {
