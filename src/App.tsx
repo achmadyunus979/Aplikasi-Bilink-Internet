@@ -87,7 +87,7 @@ import {
   stopBackgroundRuntime,
   updateBackgroundRuntimeName,
 } from './utils/backgroundRuntime.ts';
-import { buildShortInvoiceCode, formatShortDateId, getCurrentMonth, getTodayDate } from './utils/format.ts';
+import { buildShortInvoiceCode, formatShortDateId, getCurrentMonth, getInstallMonth, getTodayDate } from './utils/format.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { PublicInvoiceView } from './components/PublicInvoiceView.tsx';
 import { PublicLocationView } from './components/PublicLocationView.tsx';
@@ -1375,6 +1375,13 @@ export default function App() {
       if (c.Status_Layanan !== 'Isolir') return false;
       if (paidThisMonthIds.has(c.ID_Pelanggan)) return false;
       const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
+      const installDate = String(c.Tanggal_Pemasangan || '').trim();
+      const installMonth = getInstallMonth(installDate);
+      if (installMonth) {
+        if (currentMonth < installMonth) return false;
+        const installDay = Number(installDate.slice(8, 10)) || 1;
+        if (currentMonth === installMonth && dueDay < installDay) return false;
+      }
       return dueDay === todayDay;
     });
 

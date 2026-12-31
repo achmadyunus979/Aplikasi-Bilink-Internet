@@ -36,6 +36,7 @@ export interface Pelanggan {
   Paket_Internet: string;
   Harga_Langganan: number;
   Tanggal_Jatuh_Tempo: number;
+  Tanggal_Pemasangan?: string;
   Status_Layanan: ServiceStatus;
   Janji_Bayar?: string;
   Catatan_Janji_Bayar?: string;

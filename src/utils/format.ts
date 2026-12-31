@@ -62,6 +62,23 @@ export function formatShortDateId(isoDate: string | undefined): string {
   }).format(date);
 }
 
+export function getInstallMonth(tanggalPemasangan: string | undefined): string | null {
+  if (!tanggalPemasangan) return null;
+  const clean = tanggalPemasangan.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  return clean.slice(0, 7);
+}
+
+export function isMonthBeforeInstall(
+  ym: string,
+  tanggalPemasangan: string | undefined
+): boolean {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return false;
+  const installMonth = getInstallMonth(tanggalPemasangan);
+  if (!installMonth) return false;
+  return ym < installMonth;
+}
+
 export function getCurrentMonth(): string {
   const now = new Date();
   const y = now.getFullYear();

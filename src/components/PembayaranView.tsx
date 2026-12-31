@@ -36,6 +36,7 @@ import {
   getCurrentMonth,
   getMonthRange,
   getTodayDate,
+  isMonthBeforeInstall,
   parseBankList,
 } from '../utils/format.ts';
 import {
@@ -181,17 +182,22 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     let belum = 0;
     for (const c of customers) {
       if (paidCustomerIdsForPayMonth.has(c.ID_Pelanggan)) lunas++;
-      else if (c.Status_Layanan !== 'Nonaktif') belum++;
+      else if (c.Status_Layanan !== 'Nonaktif' && !isMonthBeforeInstall(payMonth, c.Tanggal_Pemasangan)) {
+        belum++;
+      }
     }
     return { lunas, belum };
-  }, [customers, paidCustomerIdsForPayMonth]);
+  }, [customers, paidCustomerIdsForPayMonth, payMonth]);
 
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return customers.filter((c) => {
       const isPaid = paidCustomerIdsForPayMonth.has(c.ID_Pelanggan);
       if (leftStatusFilter === 'LUNAS' && !isPaid) return false;
-      if (leftStatusFilter === 'BELUM_LUNAS' && (isPaid || c.Status_Layanan === 'Nonaktif')) {
+      if (
+        leftStatusFilter === 'BELUM_LUNAS' &&
+        (isPaid || c.Status_Layanan === 'Nonaktif' || isMonthBeforeInstall(payMonth, c.Tanggal_Pemasangan))
+      ) {
         return false;
       }
       if (!q) return true;
@@ -206,7 +212,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         nameWithAddress.includes(q)
       );
     });
-  }, [customers, customerSearch, leftStatusFilter, paidCustomerIdsForPayMonth]);
+  }, [customers, customerSearch, leftStatusFilter, paidCustomerIdsForPayMonth, payMonth]);
 
   const targetMonths = useMemo(() => getMonthRange(payMonth, monthCount), [payMonth, monthCount]);
 
@@ -227,9 +233,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
   const unpaidCustomersForBulan = useMemo(() => {
     return customers.filter(
-      (c) => c.Status_Layanan !== 'Nonaktif' && !paidCustomerMapForBulan.has(c.ID_Pelanggan)
+      (c) =>
+        c.Status_Layanan !== 'Nonaktif' &&
+        !paidCustomerMapForBulan.has(c.ID_Pelanggan) &&
+        !isMonthBeforeInstall(bulan, c.Tanggal_Pemasangan)
     );
-  }, [customers, paidCustomerMapForBulan]);
+  }, [customers, paidCustomerMapForBulan, bulan]);
 
   const summaryStats = useMemo(() => {
     const paidTotal = transactions.reduce((sum, t) => sum + Number(t.Nominal_Bayar || 0), 0);

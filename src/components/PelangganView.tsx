@@ -39,6 +39,7 @@ import {
   formatRupiah,
   formatShortDateId,
   formatUserFriendlyError,
+  getTodayDate,
   isShortGoogleMapsUrl,
   isValidCoordPair,
   normalizeWaNumber,
@@ -80,6 +81,7 @@ const EMPTY_FORM: Omit<Pelanggan, 'ID_Pelanggan'> & { ID_Pelanggan?: string } = 
   Paket_Internet: 'Home 20 Mbps',
   Harga_Langganan: 150000,
   Tanggal_Jatuh_Tempo: 10,
+  Tanggal_Pemasangan: '',
   Status_Layanan: 'Aktif',
   Janji_Bayar: '',
   Catatan_Janji_Bayar: '',
@@ -193,7 +195,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
   const openCreate = () => {
     if (!isAdmin) return;
     setEditingId(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, Tanggal_Pemasangan: getTodayDate() });
     setShowMapPicker(false);
     setSaveError('');
     setMapsResolveNote('');
@@ -220,6 +222,7 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
 
     setForm({
       ...cust,
+      Tanggal_Pemasangan: cust.Tanggal_Pemasangan || '',
       Janji_Bayar: cust.Janji_Bayar || '',
       Catatan_Janji_Bayar: cust.Catatan_Janji_Bayar || '',
       Maps_Url: cust.Maps_Url || '',
@@ -593,6 +596,11 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                     <div className="text-[11px] text-[var(--text-muted)]">
                       Jatuh Tempo Tgl {c.Tanggal_Jatuh_Tempo}
                     </div>
+                    {c.Tanggal_Pemasangan && (
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        Pasang: {formatShortDateId(c.Tanggal_Pemasangan)}
+                      </div>
+                    )}
                     {c.Janji_Bayar && (
                       <div className="text-[11px] text-sky-600 dark:text-sky-400">
                         Janji bayar: {formatShortDateId(c.Janji_Bayar)}
@@ -915,6 +923,32 @@ export const PelangganView: React.FC<PelangganViewProps> = ({
                       <option value="Nonaktif">Nonaktif</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-medium">
+                      Tanggal Pemasangan (Tgl / Bln / Thn)
+                    </label>
+                    {form.Tanggal_Pemasangan && (
+                      <button
+                        type="button"
+                        onClick={() => setForm({ ...form, Tanggal_Pemasangan: '' })}
+                        className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                      >
+                        Hapus tanggal
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={form.Tanggal_Pemasangan || ''}
+                    onChange={(e) => setForm({ ...form, Tanggal_Pemasangan: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border app-surface-muted font-mono text-base sm:text-xs"
+                  />
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
+                    Tagihan bulan sebelum pemasangan tidak terbaca isolir atau tunggakan.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

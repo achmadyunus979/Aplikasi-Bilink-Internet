@@ -20,10 +20,12 @@ import {
   buildShortInvoiceCode,
   buildShortLocationCode,
   clampDateRangeToMonths,
+  getInstallMonth,
   getMonthEndDate,
   getMonthRange,
   getMonthStartDate,
   getTodayDate,
+  isMonthBeforeInstall,
   isValidCoordPair,
   normalizeMapsUrlInput,
   normalizeWaNumber,
@@ -1040,6 +1042,7 @@ export function subscribePelanggan(
           Paket_Internet: String(d.paketInternet),
           Harga_Langganan: Number(d.hargaLangganan) || 0,
           Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
+          Tanggal_Pemasangan: typeof d.tanggalPemasangan === 'string' ? d.tanggalPemasangan : '',
           Status_Layanan: d.statusLayanan as ServiceStatus,
           Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
           Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
@@ -1386,26 +1389,43 @@ export function computeDashboardSummary(
 
     const custPaid = paidMonthsByCustomer.get(c.ID_Pelanggan) || new Set<string>();
     const firstPaid = earliestPaidByCustomer.get(c.ID_Pelanggan) || null;
+    const installDate = String(c.Tanggal_Pemasangan || '').trim();
+    const installMonth = getInstallMonth(installDate);
+    const installDay = installMonth ? Number(installDate.slice(8, 10)) || 1 : 1;
+    const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
+    const isBillableMonth = (ymKey: string): boolean => {
+      if (installMonth && ymKey < installMonth) return false;
+      if (installMonth && ymKey === installMonth && dueDay < installDay) return false;
+      return true;
+    };
     const unpaidMonths: string[] = [];
 
-    // 1. Cek tunggakan bulan-bulan sebelumnya yang belum dibayar
+    // 1. Cek tunggakan bulan-bulan sebelumnya yang belum dibayar (hanya mulai bulan pemasangan)
     if (firstPaid && firstPaid < bulan) {
-      const startCheck = firstPaid > minLookbackMonth ? firstPaid : minLookbackMonth;
+      let startCheck = firstPaid > minLookbackMonth ? firstPaid : minLookbackMonth;
+      if (installMonth && installMonth > startCheck) {
+        startCheck = installMonth;
+      }
       let cursor = startCheck;
       let guard = 0;
       while (cursor < bulan && guard < 13) {
-        if (isMonthOverdue(cursor) && !custPaid.has(cursor)) {
+        if (isBillableMonth(cursor) && isMonthOverdue(cursor) && !custPaid.has(cursor)) {
           unpaidMonths.push(cursor);
         }
         cursor = addMonthsToYm(cursor, 1);
         guard++;
       }
-    } else if (!firstPaid && hasPrevMonthPayments && isMonthOverdue(prevMonth)) {
+    } else if (
+      !firstPaid &&
+      hasPrevMonthPayments &&
+      isBillableMonth(prevMonth) &&
+      isMonthOverdue(prevMonth)
+    ) {
       unpaidMonths.push(prevMonth);
     }
 
-    // 2. Cek tagihan bulan berjalan hanya jika sudah di atas tanggal 10 (bukan dari tanggal 1)
-    if (isMonthOverdue(bulan) && !custPaid.has(bulan)) {
+    // 2. Cek tagihan bulan berjalan hanya jika sudah di atas tanggal 10 dan tidak sebelum pemasangan
+    if (isBillableMonth(bulan) && isMonthOverdue(bulan) && !custPaid.has(bulan)) {
       unpaidMonths.push(bulan);
     }
 
@@ -1486,6 +1506,15 @@ function cleanJanjiDate(val: unknown): string {
   if (!s) return '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
     throw new Error('Format tanggal janji bayar harus YYYY-MM-DD.');
+  }
+  return s;
+}
+
+function cleanInstallDate(val: unknown): string {
+  const s = cleanStr(val, 10);
+  if (!s) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw new Error('Format tanggal pemasangan harus YYYY-MM-DD.');
   }
   return s;
 }
@@ -1593,6 +1622,16 @@ export function findAutoIsolirTargets(
 
     const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
     if (todayDay < dueDay) return false;
+
+    const installDate = String(c.Tanggal_Pemasangan || '').trim();
+    const installMonth = getInstallMonth(installDate);
+    if (installMonth) {
+      if (currentMonth < installMonth) return false;
+      const installDay = Number(installDate.slice(8, 10)) || 1;
+      if (currentMonth === installMonth && (todayStr < installDate || dueDay < installDay)) {
+        return false;
+      }
+    }
 
     const janji = String(c.Janji_Bayar || '').trim();
     const hasActiveJanji = /^\d{4}-\d{2}-\d{2}$/.test(janji) && janji >= todayStr;
@@ -1768,6 +1807,9 @@ export async function savePelangganDoc(
       if (payload.Tanggal_Jatuh_Tempo !== undefined) {
         updates.tanggalJatuhTempo = Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10)));
       }
+      if (payload.Tanggal_Pemasangan !== undefined) {
+        updates.tanggalPemasangan = cleanInstallDate(payload.Tanggal_Pemasangan);
+      }
       if (payload.Status_Layanan !== undefined) {
         updates.statusLayanan = ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
           ? payload.Status_Layanan
@@ -1813,6 +1855,7 @@ export async function savePelangganDoc(
       }
     } else {
       const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+      const tanggalPemasangan = payload.Tanggal_Pemasangan ? cleanInstallDate(payload.Tanggal_Pemasangan) : '';
       const janjiBayar = payload.Janji_Bayar ? cleanJanjiDate(payload.Janji_Bayar) : '';
       const catatanJanjiBayar = cleanUtf8Str(payload.Catatan_Janji_Bayar || '', 200);
       const loc = resolvePelangganLocationFields(payload);
@@ -1827,6 +1870,7 @@ export async function savePelangganDoc(
         paketInternet: cleanUtf8Str(payload.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
         hargaLangganan: Math.max(0, Number(payload.Harga_Langganan) || 0),
         tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10))),
+        tanggalPemasangan,
         statusLayanan: createdStatus,
         janjiBayar,
         catatanJanjiBayar,
@@ -1843,7 +1887,11 @@ export async function savePelangganDoc(
       }
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('Format tanggal janji bayar')) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Format tanggal janji bayar') ||
+        err.message.includes('Format tanggal pemasangan'))
+    ) {
       throw err;
     }
     handleFirestoreError(err, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
@@ -3463,6 +3511,7 @@ export async function exportFullWorkspaceBackupDoc(ownerUid: string): Promise<Fu
           Paket_Internet: String(d.paketInternet || ''),
           Harga_Langganan: Number(d.hargaLangganan) || 0,
           Tanggal_Jatuh_Tempo: Number(d.tanggalJatuhTempo) || 10,
+          Tanggal_Pemasangan: typeof d.tanggalPemasangan === 'string' ? d.tanggalPemasangan : '',
           Status_Layanan: String(d.statusLayanan || 'Aktif'),
           Janji_Bayar: typeof d.janjiBayar === 'string' ? d.janjiBayar : '',
           Catatan_Janji_Bayar: typeof d.catatanJanjiBayar === 'string' ? d.catatanJanjiBayar : '',
@@ -3719,19 +3768,34 @@ export async function importAllSheetsToFirestore(
           const rawJanji = cleanStr(rawJanjiVal || '', 10);
           janjiBayar = /^\d{4}-\d{2}-\d{2}$/.test(rawJanji) ? rawJanji : '';
         }
+        const hasInstallCol = Object.prototype.hasOwnProperty.call(row, 'Tanggal_Pemasangan');
+        const rawInstallVal = (row as Record<string, unknown>).Tanggal_Pemasangan;
+        let tanggalPemasangan = '';
+        if (typeof rawInstallVal === 'number' && Number.isFinite(rawInstallVal) && rawInstallVal > 20000 && rawInstallVal < 100000) {
+          const d = new Date(Math.round((rawInstallVal - 25569) * 86400 * 1000));
+          if (!Number.isNaN(d.getTime())) {
+            tanggalPemasangan = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+              d.getUTCDate()
+            ).padStart(2, '0')}`;
+          }
+        } else {
+          const rawInstall = cleanStr(rawInstallVal || '', 10);
+          tanggalPemasangan = /^\d{4}-\d{2}-\d{2}$/.test(rawInstall) ? rawInstall : '';
+        }
         const catatanJanjiBayar = janjiBayar ? cleanUtf8Str(row.Catatan_Janji_Bayar || '', 200) : '';
         const loc = resolvePelangganLocationFields({
           Maps_Url: (row as Record<string, unknown>).Maps_Url,
           Lat: (row as Record<string, unknown>).Lat,
           Lng: (row as Record<string, unknown>).Lng,
         });
-        const fields = {
+        const fields: Record<string, unknown> = {
           nama,
           alamat: cleanUtf8Str(row.Alamat || '', 300),
           noWa: normalizeWaNumber(String(row.No_WA || '')).slice(0, 24),
           paketInternet: cleanUtf8Str(row.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
           hargaLangganan: Math.max(0, Number(row.Harga_Langganan) || 0),
           tanggalJatuhTempo: Math.min(28, Math.max(1, Math.trunc(Math.round(Number(row.Tanggal_Jatuh_Tempo) || 10)))),
+          ...(hasInstallCol ? { tanggalPemasangan } : {}),
           statusLayanan: ['Aktif', 'Isolir', 'Nonaktif'].includes(String(row.Status_Layanan))
             ? String(row.Status_Layanan)
             : 'Aktif',
@@ -3748,6 +3812,7 @@ export async function importAllSheetsToFirestore(
           const data = {
             idPelanggan: id,
             ...fields,
+            tanggalPemasangan,
             ownerUid,
             allowedEmails,
             createdAt: serverTimestamp(),

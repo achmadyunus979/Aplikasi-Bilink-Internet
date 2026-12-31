@@ -37,6 +37,7 @@ import {
   getMonthsBetweenDates,
   getMonthStartDate,
   getTodayDate,
+  isMonthBeforeInstall,
   normalizeWaNumber,
 } from '../utils/format.ts';
 import type { Pelanggan, Pembayaran, SettingsMap, UserRole } from '../types.ts';
@@ -176,7 +177,9 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
           bulan
         );
         const monthsInRange = getMonthsBetweenDates(rawStartDate, rawEndDate);
-        const allMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+        const rawAllMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+        const allMonths = rawAllMonths.filter((ym) => !isMonthBeforeInstall(ym, c.Tanggal_Pemasangan));
+        if (allMonths.length === 0) return null;
         const allUnpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
 
         const unpaidMonths =
@@ -199,7 +202,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         const clampedPeriod =
           statusTagihan === 'BELUM'
             ? clampDateRangeToMonths(rawStartDate, rawEndDate, effectiveUnpaidMonths)
-            : { startDate: rawStartDate, endDate: rawEndDate };
+            : clampDateRangeToMonths(rawStartDate, rawEndDate, allMonths);
         const startDate = clampedPeriod.startDate;
         const endDate = clampedPeriod.endDate;
         const invoiceBulan =
@@ -230,6 +233,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
           hasCustomRange: Boolean(customCfg),
         };
       })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
       .filter((item) => {
         if (statusFilter === 'JANJI') {
           if (item.statusTagihan !== 'BELUM' || !item.pelanggan.Janji_Bayar) return false;
@@ -315,7 +319,10 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
       customerPayByMonthMap.get(rangeModalCustomer.ID_Pelanggan) || new Map<string, Pembayaran>();
     const [sDate, eDate] = normalizeDatePair(modalStartDate, modalEndDate, bulan);
     const monthsInRange = getMonthsBetweenDates(sDate, eDate);
-    const allMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+    const rawAllMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
+    const allMonths = rawAllMonths.filter(
+      (ym) => !isMonthBeforeInstall(ym, rangeModalCustomer.Tanggal_Pemasangan)
+    );
     const unpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
     const activeUnpaid =
       modalSelectedMonths && unpaidInRange.length > 0
