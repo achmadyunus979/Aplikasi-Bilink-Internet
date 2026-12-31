@@ -43,7 +43,9 @@ import {
 import type {
   AbsensiRecord,
   GajiSlip,
+  KasbonRecord,
   PaymentMethod,
+  Pemasukan,
   Pengeluaran,
   SettingsMap,
   TarifGaji,
@@ -57,13 +59,29 @@ interface GajiViewProps {
   absensiList: AbsensiRecord[];
   tarifList: TarifGaji[];
   gajiList: GajiSlip[];
+  kasbonList?: KasbonRecord[];
   allExpenses: Pengeluaran[];
+  allPemasukan?: Pemasukan[];
   settings: SettingsMap;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onGoToPengeluaran?: () => void;
 }
 
 type AdminTab = 'bayar' | 'tarif' | 'riwayat';
+
+function getKasbonRemaining(k: KasbonRecord): number {
+  if (typeof k.Sisa_Nominal === 'number' && Number.isFinite(k.Sisa_Nominal)) {
+    return Math.max(0, k.Sisa_Nominal);
+  }
+  return k.Status === 'Sudah Dipotong' ? 0 : Math.max(0, Number(k.Nominal) || 0);
+}
+
+function getKasbonDeducted(k: KasbonRecord): number {
+  if (typeof k.Total_Dipotong === 'number' && Number.isFinite(k.Total_Dipotong)) {
+    return Math.max(0, k.Total_Dipotong);
+  }
+  return k.Status === 'Sudah Dipotong' ? Math.max(0, Number(k.Nominal) || 0) : 0;
+}
 
 export const GajiView: React.FC<GajiViewProps> = ({
   workspaceUid,
@@ -72,7 +90,9 @@ export const GajiView: React.FC<GajiViewProps> = ({
   absensiList,
   tarifList,
   gajiList,
+  kasbonList = [],
   allExpenses,
+  allPemasukan = [],
   settings,
   onNotify,
   onGoToPengeluaran,
@@ -90,6 +110,8 @@ export const GajiView: React.FC<GajiViewProps> = ({
   const [ketBonus, setKetBonus] = useState<string>('');
   const [potonganStr, setPotonganStr] = useState<string>('0');
   const [ketPotongan, setKetPotongan] = useState<string>('');
+  const [selectedKasbonIds, setSelectedKasbonIds] = useState<string[]>([]);
+  const [kasbonAmountDrafts, setKasbonAmountDrafts] = useState<Record<string, string>>({});
   const [metodeBayar, setMetodeBayar] = useState<PaymentMethod>('Tunai');
   const [bankTujuan, setBankTujuan] = useState<string>('');
   const [catatanSlip, setCatatanSlip] = useState<string>('');
@@ -200,12 +222,79 @@ export const GajiView: React.FC<GajiViewProps> = ({
     );
   };
 
+  const staffUnpaidKasbon = useMemo(() => {
+    if (!isAdmin || !selectedStaffId) return [];
+    return kasbonList
+      .filter(
+        (k) =>
+          k.ID_User === selectedStaffId &&
+          k.Status !== 'Sudah Dipotong' &&
+          getKasbonRemaining(k) > 0
+      )
+      .sort((a, b) => a.Tanggal.localeCompare(b.Tanggal) || a.ID_Kasbon.localeCompare(b.ID_Kasbon));
+  }, [isAdmin, selectedStaffId, kasbonList]);
+
+  const staffUnpaidKasbonKey = useMemo(
+    () => staffUnpaidKasbon.map((k) => `${k.ID_Kasbon}:${getKasbonRemaining(k)}`).join(','),
+    [staffUnpaidKasbon]
+  );
+
+  useEffect(() => {
+    if (!staffUnpaidKasbonKey) {
+      setSelectedKasbonIds([]);
+      setKasbonAmountDrafts({});
+      return;
+    }
+    const entries = staffUnpaidKasbonKey.split(',').filter(Boolean);
+    const ids: string[] = [];
+    const nextDrafts: Record<string, string> = {};
+    for (const entry of entries) {
+      const [id, sisaStr] = entry.split(':');
+      if (id) {
+        ids.push(id);
+        nextDrafts[id] = sisaStr || '0';
+      }
+    }
+    setSelectedKasbonIds(ids);
+    setKasbonAmountDrafts(nextDrafts);
+  }, [staffUnpaidKasbonKey]);
+
+  const toggleSelectedKasbon = (idKasbon: string) => {
+    setSelectedKasbonIds((prev) =>
+      prev.includes(idKasbon) ? prev.filter((id) => id !== idKasbon) : [...prev, idKasbon]
+    );
+  };
+
+  const selectedKasbonItems = useMemo(
+    () =>
+      staffUnpaidKasbon
+        .filter((k) => selectedKasbonIds.includes(k.ID_Kasbon))
+        .map((k) => {
+          const sisa = getKasbonRemaining(k);
+          const deducted = getKasbonDeducted(k);
+          const rawDraft = kasbonAmountDrafts[k.ID_Kasbon];
+          const parsedDraft =
+            rawDraft === undefined ? sisa : Math.round(Number(rawDraft) || 0);
+          const nominalPotong = Math.max(0, Math.min(sisa, parsedDraft));
+          return { ...k, sisa, deducted, nominalPotong };
+        }),
+    [staffUnpaidKasbon, selectedKasbonIds, kasbonAmountDrafts]
+  );
+
+  const kasbonPotonganNum = useMemo(
+    () => selectedKasbonItems.reduce((sum, item) => sum + item.nominalPotong, 0),
+    [selectedKasbonItems]
+  );
+
   const tarifHarianNum = Math.max(0, Number(selectedStaffTarif?.Tarif_Harian) || 0);
   const jumlahHariDipilih = selectedDates.length;
   const gajiPokok = tarifHarianNum * jumlahHariDipilih;
   const bonusNum = Math.max(0, Number(bonusStr) || 0);
-  const potonganNum = Math.max(0, Number(potonganStr) || 0);
-  const totalGajiBersih = Math.max(0, gajiPokok + bonusNum - potonganNum);
+  const potonganLainNum = Math.max(0, Number(potonganStr) || 0);
+  const totalPotonganNum = kasbonPotonganNum + potonganLainNum;
+  const totalGajiKotor = gajiPokok + bonusNum;
+  const kasbonExceedsGross = kasbonPotonganNum > totalGajiKotor && totalGajiKotor > 0;
+  const totalGajiBersih = Math.max(0, totalGajiKotor - totalPotonganNum);
 
   const eligibleCount = evaluations.filter((e) => e.eligible).length;
   const alreadyPaidCount = evaluations.filter((e) => e.alreadyPaid).length;
@@ -276,7 +365,32 @@ export const GajiView: React.FC<GajiViewProps> = ({
 
     setPaying(true);
     try {
-      const { slip, expenseId } = await createGajiSlipDoc(
+      const activeDeductions = selectedKasbonItems.filter((item) => item.nominalPotong > 0);
+      const partialCount = activeDeductions.filter((item) => item.nominalPotong < item.sisa).length;
+      const kasbonDesc =
+        activeDeductions.length > 0
+          ? `Kasbon ${activeDeductions
+              .map(
+                (item) =>
+                  `${item.ID_Kasbon} (Rp ${item.nominalPotong.toLocaleString('id-ID')})${
+                    item.nominalPotong < item.sisa ? ' cicil' : ''
+                  }`
+              )
+              .join(', ')}`
+          : '';
+      const combinedKetPotongan = [kasbonDesc, ketPotongan.trim()]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 160);
+
+      const kasbonDeductionsPayload = activeDeductions.map((item) => ({
+        ID_Kasbon: item.ID_Kasbon,
+        Nominal_Potong: item.nominalPotong,
+        Nominal_Asli: item.Nominal,
+        Total_Dipotong_Sebelumnya: item.deducted,
+      }));
+
+      const { slip, expenseId, kasbonIncomeId } = await createGajiSlipDoc(
         workspaceUid,
         gajiList,
         allExpenses,
@@ -293,13 +407,16 @@ export const GajiView: React.FC<GajiViewProps> = ({
           Tanggal_Absensi: selectedDates,
           Bonus: bonusNum,
           Keterangan_Bonus: ketBonus,
-          Potongan: potonganNum,
-          Keterangan_Potongan: ketPotongan,
+          Potongan: totalPotonganNum,
+          Keterangan_Potongan: combinedKetPotongan,
           Metode_Bayar: metodeBayar,
           Bank_Tujuan: bankTujuan,
           Catatan: catatanSlip,
           Dibayar_Oleh: currentUser.Nama_Lengkap,
           Catat_Ke_Pengeluaran: catatKeKeuangan,
+          Kasbon_Ids: activeDeductions.map((item) => item.ID_Kasbon),
+          Kasbon_Deductions: kasbonDeductionsPayload,
+          All_Pemasukan: allPemasukan,
         }
       );
 
@@ -311,10 +428,21 @@ export const GajiView: React.FC<GajiViewProps> = ({
       setReceiptModalSlip(slip);
       setCopiedSlipLink(false);
 
+      const kasbonMsg =
+        activeDeductions.length > 0
+          ? ` Termasuk potongan ${activeDeductions.length} kasbon (${formatRupiah(kasbonPotonganNum)})${
+              kasbonIncomeId ? ` & dicatat sebagai Pengembalian Kasbon (${kasbonIncomeId})` : ''
+            }.${
+              partialCount > 0
+                ? ` ${partialCount} kasbon berstatus Dicicil dan sisa akan masuk ke slip berikutnya.`
+                : ''
+            }`
+          : '';
+
       onNotify(
         expenseId
-          ? `Gaji ${slip.Nama_Karyawan} sebesar ${formatRupiah(slip.Total_Gaji)} berhasil dibayar & dicatat ke Pengeluaran (${expenseId}).`
-          : `Gaji ${slip.Nama_Karyawan} sebesar ${formatRupiah(slip.Total_Gaji)} berhasil dibayar.`,
+          ? `Gaji ${slip.Nama_Karyawan} sebesar ${formatRupiah(slip.Total_Gaji)} berhasil dibayar & dicatat ke Keuangan (${expenseId}).${kasbonMsg}`
+          : `Gaji ${slip.Nama_Karyawan} sebesar ${formatRupiah(slip.Total_Gaji)} berhasil dibayar.${kasbonMsg}`,
         'success'
       );
     } catch (err) {
@@ -374,7 +502,9 @@ export const GajiView: React.FC<GajiViewProps> = ({
       `Periode: ${formatShortDateId(slip.Periode_Mulai)} s/d ${formatShortDateId(slip.Periode_Selesai)}`,
       `Kehadiran Sah: ${slip.Jumlah_Hari} hari × ${formatRupiah(slip.Tarif_Harian)} = ${formatRupiah(slip.Gaji_Pokok)}`,
       slip.Bonus > 0 ? `Bonus: +${formatRupiah(slip.Bonus)}` : '',
-      slip.Potongan > 0 ? `Potongan: -${formatRupiah(slip.Potongan)}` : '',
+      slip.Potongan > 0
+        ? `Potongan: -${formatRupiah(slip.Potongan)}${slip.Keterangan_Potongan ? ` (${slip.Keterangan_Potongan})` : ''}`
+        : '',
       `*Total Diterima: ${formatRupiah(slip.Total_Gaji)}* (${slip.Metode_Bayar})`,
       `Tanggal Bayar: ${formatShortDateId(slip.Tanggal_Bayar)}`,
       '',
@@ -396,7 +526,7 @@ export const GajiView: React.FC<GajiViewProps> = ({
     try {
       await deleteGajiSlipDoc(workspaceUid, slip.ID_Slip);
       onNotify(
-        `Slip gaji ${slip.ID_Slip} dihapus. Jika dicatat ke Pengeluaran (${slip.ID_Pengeluaran || '-'}), hapus manual di menu Keuangan bila perlu.`,
+        `Slip gaji ${slip.ID_Slip} dihapus (saldo cicilan kasbon dikembalikan & catatan Pengembalian Kasbon terkait ikut dihapus). Jika dicatat ke Pengeluaran (${slip.ID_Pengeluaran || '-'}), hapus manual di menu Keuangan bila perlu.`,
         'success'
       );
       if (receiptModalSlip?.ID_Slip === slip.ID_Slip) {
@@ -719,7 +849,121 @@ export const GajiView: React.FC<GajiViewProps> = ({
                   <span className="font-semibold">Subtotal Gaji Pokok</span>
                   <span className="font-mono font-bold tabular-nums">{formatRupiah(gajiPokok)}</span>
                 </div>
+                {kasbonPotonganNum > 0 && (
+                  <div className="flex justify-between text-xs text-amber-600 dark:text-amber-400">
+                    <span>Potongan Kasbon Otomatis ({selectedKasbonItems.length})</span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      -{formatRupiah(kasbonPotonganNum)}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {staffUnpaidKasbon.length > 0 && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-amber-700 dark:text-amber-300">
+                      Potongan / Cicilan Kasbon ({selectedKasbonItems.filter((i) => i.nominalPotong > 0).length}/{staffUnpaidKasbon.length})
+                    </span>
+                    <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                      -{formatRupiah(kasbonPotonganNum)}
+                    </span>
+                  </div>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {staffUnpaidKasbon.map((k) => {
+                      const checked = selectedKasbonIds.includes(k.ID_Kasbon);
+                      const sisa = getKasbonRemaining(k);
+                      const draftVal =
+                        kasbonAmountDrafts[k.ID_Kasbon] !== undefined
+                          ? kasbonAmountDrafts[k.ID_Kasbon]
+                          : String(sisa);
+                      const parsedPotong = Math.max(
+                        0,
+                        Math.min(sisa, Math.round(Number(draftVal) || 0))
+                      );
+                      const sisaBerikutnya = Math.max(0, sisa - parsedPotong);
+                      return (
+                        <div
+                          key={k.ID_Kasbon}
+                          className="p-2.5 rounded-md border border-amber-500/25 bg-[var(--bg-surface)]/80 space-y-2"
+                        >
+                          <label className="flex items-start justify-between gap-2 cursor-pointer">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleSelectedKasbon(k.ID_Kasbon)}
+                                className="w-4 h-4 accent-amber-600 rounded mt-0.5 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                                  <span>
+                                    {k.ID_Kasbon} · {formatShortDateId(k.Tanggal)}
+                                  </span>
+                                  {k.Status === 'Dicicil' && (
+                                    <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                                      (Cicilan lanjutan)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                  {k.Keterangan || 'Kasbon karyawan'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-mono font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                                {formatRupiah(sisa)}
+                              </div>
+                              {k.Status === 'Dicicil' && (
+                                <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                                  dari {formatRupiah(k.Nominal)}
+                                </div>
+                              )}
+                            </div>
+                          </label>
+
+                          {checked && (
+                            <div className="pl-6 space-y-1">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                                  Potong Cicilan (Rp)
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={sisa}
+                                  step={1000}
+                                  value={draftVal}
+                                  onChange={(e) =>
+                                    setKasbonAmountDrafts((prev) => ({
+                                      ...prev,
+                                      [k.ID_Kasbon]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full sm:w-36 px-2.5 py-1 rounded-md border app-input text-xs font-mono font-bold text-right"
+                                />
+                              </div>
+                              <p className="text-[10px] text-[var(--text-muted)]">
+                                {parsedPotong <= 0
+                                  ? 'Tidak dipotong pada slip ini (tetap aktif).'
+                                  : sisaBerikutnya > 0
+                                  ? `Sisa ${formatRupiah(sisaBerikutnya)} akan masuk ke slip gaji berikutnya.`
+                                  : 'Lunas pada slip ini.'}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {kasbonExceedsGross && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                      Total potongan kasbon melebihi gaji kotor ({formatRupiah(totalGajiKotor)}). Ubah nominal cicilan lebih kecil agar sisanya masuk ke slip gaji berikutnya.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -752,7 +996,7 @@ export const GajiView: React.FC<GajiViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-[var(--text-muted)] mb-1">
-                    Potongan / Kasbon (Rp)
+                    Potongan Lainnya (Rp)
                   </label>
                   <input
                     type="number"
@@ -764,13 +1008,13 @@ export const GajiView: React.FC<GajiViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--text-muted)] mb-1">
-                    Keterangan Potongan
+                    Keterangan Potongan Lainnya
                   </label>
                   <input
                     type="text"
                     value={ketPotongan}
                     onChange={(e) => setKetPotongan(e.target.value)}
-                    placeholder="Misal: Cicilan kasbon"
+                    placeholder="Misal: Denda / potongan lain"
                     maxLength={160}
                     className="w-full px-3 py-2 rounded-lg border app-input text-sm"
                   />
@@ -845,10 +1089,13 @@ export const GajiView: React.FC<GajiViewProps> = ({
                 />
                 <span>
                   <strong className="block text-[var(--text-primary)]">
-                    Catat otomatis ke Keuangan (Uang Keluar)
+                    Catat otomatis ke Keuangan / Laporan
                   </strong>
                   <span className="text-[var(--text-muted)]">
-                    Menambahkan pengeluaran kategori &ldquo;Gaji &amp; Operasional&rdquo; agar arus kas dan laba bersih otomatis terpotong.
+                    Mencatat &ldquo;Gaji &amp; Operasional&rdquo; (Uang Keluar)
+                    {kasbonPotonganNum > 0
+                      ? ' sebesar gaji sebelum potongan kasbon + “Pengembalian Kasbon” (Uang Masuk) agar kas bersih tetap akurat tanpa terhitung ganda.'
+                      : ' agar arus kas dan laba bersih otomatis terpotong.'}
                   </span>
                 </span>
               </label>

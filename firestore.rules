@@ -233,6 +233,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidKasbon(data, ownerUid, kasbonId) {
+      return data.keys().hasAll(['idKasbon', 'tanggal', 'idUser', 'namaKaryawan', 'role', 'nominal', 'keterangan', 'status', 'idSlipPotongan', 'tanggalPotong', 'dicatatOleh', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['idKasbon', 'tanggal', 'idUser', 'namaKaryawan', 'role', 'nominal', 'sisaNominal', 'totalDipotong', 'idPengeluaran', 'keterangan', 'status', 'idSlipPotongan', 'tanggalPotong', 'dicatatOleh', 'ownerUid', 'allowedEmails', 'createdAt', 'updatedAt'])
+        && data.idKasbon is string && data.idKasbon == kasbonId && data.idKasbon.size() >= 5 && data.idKasbon.size() <= 64 && data.idKasbon.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.tanggal is string && data.tanggal.size() == 10 && data.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.idUser is string && data.idUser.size() >= 1 && data.idUser.size() <= 64 && data.idUser.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.namaKaryawan is string && data.namaKaryawan.size() >= 1 && data.namaKaryawan.size() <= 120
+        && data.role in ['Admin', 'Kasir', 'Teknisi']
+        && data.nominal is number && data.nominal > 0
+        && (!('sisaNominal' in data) || (data.sisaNominal is number && data.sisaNominal >= 0 && data.sisaNominal <= data.nominal))
+        && (!('totalDipotong' in data) || (data.totalDipotong is number && data.totalDipotong >= 0 && data.totalDipotong <= data.nominal))
+        && (!('idPengeluaran' in data) || (data.idPengeluaran is string && data.idPengeluaran.size() <= 64))
+        && data.keterangan is string && data.keterangan.size() <= 240
+        && data.status in ['Belum Dipotong', 'Dicicil', 'Sudah Dipotong']
+        && data.idSlipPotongan is string && data.idSlipPotongan.size() <= 64
+        && data.tanggalPotong is string && data.tanggalPotong.size() <= 10 && (data.tanggalPotong == '' || data.tanggalPotong.matches('^\\d{4}-\\d{2}-\\d{2}$'))
+        && data.dicatatOleh is string && data.dicatatOleh.size() >= 1 && data.dicatatOleh.size() <= 120
+        && data.ownerUid is string && data.ownerUid == ownerUid && isValidId(data.ownerUid)
+        && isValidAllowedEmails(data.allowedEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidGajiSlip(data, ownerUid, slipId) {
       return data.keys().hasAll(['idSlip', 'tanggalBayar', 'periodeMulai', 'periodeSelesai', 'idUser', 'namaKaryawan', 'role', 'noWa', 'tarifHarian', 'jumlahHari', 'tanggalAbsensi', 'gajiPokok', 'bonus', 'keteranganBonus', 'potongan', 'keteranganPotongan', 'totalDiterima', 'metodeBayar', 'bankTujuan', 'catatan', 'idPengeluaran', 'dibayarOleh', 'ownerUid', 'allowedEmails', 'createdAt'])
         && data.keys().hasOnly(['idSlip', 'tanggalBayar', 'periodeMulai', 'periodeSelesai', 'idUser', 'namaKaryawan', 'role', 'noWa', 'tarifHarian', 'jumlahHari', 'tanggalAbsensi', 'gajiPokok', 'bonus', 'keteranganBonus', 'potongan', 'keteranganPotongan', 'totalDiterima', 'metodeBayar', 'bankTujuan', 'catatan', 'idPengeluaran', 'dibayarOleh', 'ownerUid', 'allowedEmails', 'createdAt'])
@@ -688,6 +711,55 @@ service cloud.firestore {
             )
           );
         allow delete: if isValidId(ownerUid) && isValidId(staffId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+      }
+
+      match /kasbon/{kasbonId} {
+        allow get: if isValidId(ownerUid) && isValidId(kasbonId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
+        allow list: if isVerified() && (
+          existing().ownerUid == request.auth.uid
+          || (request.auth.token.email is string && request.auth.token.email in existing().allowedEmails)
+        );
+        allow create: if isValidId(ownerUid)
+          && isValidId(kasbonId)
+          && workspaceExists(ownerUid)
+          && isValidKasbon(incoming(), ownerUid, kasbonId)
+          && incoming().status == 'Belum Dipotong'
+          && incoming().idSlipPotongan == ''
+          && incoming().tanggalPotong == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceOwner(ownerUid)
+            || (isWorkspaceMember(ownerUid) && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails)
+          );
+        allow update: if isValidId(ownerUid)
+          && isValidId(kasbonId)
+          && isWorkspaceMember(ownerUid)
+          && workspaceExists(ownerUid)
+          && isValidKasbon(incoming(), ownerUid, kasbonId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().idKasbon == existing().idKasbon
+          && incoming().idUser == existing().idUser
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().allowedEmails == workspaceData(ownerUid).allowedEmails
+          && (
+            (
+              existing().status in ['Belum Dipotong', 'Dicicil']
+              && incoming().status in ['Dicicil', 'Sudah Dipotong']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sisaNominal', 'totalDipotong', 'idSlipPotongan', 'tanggalPotong', 'updatedAt'])
+            )
+            || (
+              existing().status in ['Dicicil', 'Sudah Dipotong']
+              && incoming().status in ['Belum Dipotong', 'Dicicil']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sisaNominal', 'totalDipotong', 'idSlipPotongan', 'tanggalPotong', 'updatedAt'])
+            )
+            || (
+              isWorkspaceOwner(ownerUid)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(ownerUid) && isValidId(kasbonId) && isWorkspaceMember(ownerUid) && workspaceExists(ownerUid);
       }
 
       match /gaji/{slipId} {

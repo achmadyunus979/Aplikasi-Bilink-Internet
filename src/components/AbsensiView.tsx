@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { AttendanceMapPicker } from './AttendanceMapPicker.tsx';
+import { KasbonPanel } from './KasbonPanel.tsx';
 import { activeFirebaseProjectId } from '../firebase.ts';
 import {
   createAbsensiMasukDoc,
@@ -43,6 +44,8 @@ import type {
   AiVoiceName,
   AttendanceLocationMode,
   AttendanceStatus,
+  KasbonRecord,
+  Pengeluaran,
   SettingsMap,
   UserAccount,
 } from '../types.ts';
@@ -52,6 +55,9 @@ interface AbsensiViewProps {
   currentUser: UserAccount;
   staffUsers: UserAccount[];
   absensiList: AbsensiRecord[];
+  kasbonList?: KasbonRecord[];
+  allExpenses?: Pengeluaran[];
+  kasbonSyncError?: string;
   settings: Partial<SettingsMap>;
   syncError?: string;
 }
@@ -64,7 +70,7 @@ function formatAbsensiError(err: unknown, fallback: string): string {
   return raw || fallback;
 }
 
-type AbsensiTab = 'hari_ini' | 'riwayat' | 'pengaturan';
+type AbsensiTab = 'hari_ini' | 'riwayat' | 'kasbon' | 'pengaturan';
 type CheckInChoice = 'Masuk Kerja' | 'Tugas Luar' | 'Izin' | 'Sakit';
 
 interface GpsFix {
@@ -138,6 +144,9 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
   currentUser,
   staffUsers,
   absensiList,
+  kasbonList = [],
+  allExpenses = [],
+  kasbonSyncError,
   settings,
   syncError,
 }) => {
@@ -857,6 +866,17 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
           >
             {isAdmin ? 'Riwayat & Rekap' : 'Riwayat Saya'}
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('kasbon')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'kasbon'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            Kasbon
+          </button>
           {isAdmin && (
             <button
               type="button"
@@ -904,6 +924,20 @@ export const AbsensiView: React.FC<AbsensiViewProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+      )}
+
+      {/* ==================== TAB KASBON (SEMUA ROLE) ==================== */}
+      {activeTab === 'kasbon' && (
+        <KasbonPanel
+          ownerUid={ownerUid}
+          currentUser={currentUser}
+          staffUsers={staffUsers}
+          kasbonList={kasbonList}
+          allExpenses={allExpenses}
+          settings={settings}
+          syncError={kasbonSyncError}
+          onNotice={setNotice}
+        />
       )}
 
       {/* ==================== TAB 1: ABSEN HARI INI ==================== */}

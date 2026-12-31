@@ -245,6 +245,32 @@
       },
       "required": ["idUser", "namaKaryawan", "noWa", "tarifHarian", "catatan", "updatedBy", "ownerUid", "allowedEmails", "updatedAt"]
     },
+    "KasbonDoc": {
+      "title": "KasbonDoc",
+      "description": "Employee cash advance (kasbon) record automatically deducted in payroll slips",
+      "type": "object",
+      "properties": {
+        "idKasbon": { "type": "string", "minLength": 5, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tanggal": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "idUser": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "namaKaryawan": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Admin", "Kasir", "Teknisi"] },
+        "nominal": { "type": "number" },
+        "sisaNominal": { "type": "number", "description": "Remaining unpaid kasbon balance" },
+        "totalDipotong": { "type": "number", "description": "Cumulative amount already deducted across slips" },
+        "idPengeluaran": { "type": "string", "maxLength": 64, "description": "Linked expense document ID in Keuangan" },
+        "keterangan": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["Belum Dipotong", "Dicicil", "Sudah Dipotong"] },
+        "idSlipPotongan": { "type": "string", "maxLength": 64 },
+        "tanggalPotong": { "type": "string", "maxLength": 10, "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" },
+        "dicatatOleh": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "allowedEmails": { "type": "array", "description": "Synchronized member email allowlist (1-10)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idKasbon", "tanggal", "idUser", "namaKaryawan", "role", "nominal", "keterangan", "status", "idSlipPotongan", "tanggalPotong", "dicatatOleh", "ownerUid", "allowedEmails", "createdAt", "updatedAt"]
+    },
     "GajiSlipDoc": {
       "title": "GajiSlipDoc",
       "description": "Paid daily-attendance payroll slip record",
@@ -356,6 +382,10 @@
     "/workspaces/{ownerUid}/tarifGaji/{staffId}": {
       "schema": { "$ref": "#/entities/TarifGajiDoc" },
       "description": "Daily wage rate configuration per employee within the workspace"
+    },
+    "/workspaces/{ownerUid}/kasbon/{kasbonId}": {
+      "schema": { "$ref": "#/entities/KasbonDoc" },
+      "description": "Employee cash advance (kasbon) records linked to automatic payroll deduction"
     },
     "/workspaces/{ownerUid}/gaji/{slipId}": {
       "schema": { "$ref": "#/entities/GajiSlipDoc" },

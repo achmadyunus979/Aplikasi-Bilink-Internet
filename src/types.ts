@@ -109,6 +109,25 @@ export interface GajiSlip {
   Dibayar_Oleh: string;
 }
 
+export type KasbonStatus = 'Belum Dipotong' | 'Dicicil' | 'Sudah Dipotong';
+
+export interface KasbonRecord {
+  ID_Kasbon: string;
+  Tanggal: string;
+  ID_User: string;
+  Nama_Karyawan: string;
+  Role: UserRole;
+  Nominal: number;
+  Sisa_Nominal?: number;
+  Total_Dipotong?: number;
+  ID_Pengeluaran?: string;
+  Keterangan: string;
+  Status: KasbonStatus;
+  ID_Slip_Potongan: string;
+  Tanggal_Potong: string;
+  Dicatat_Oleh: string;
+}
+
 export interface PublicGajiSlipData {
   slipId: string;
   ownerUid: string;
@@ -175,6 +194,7 @@ export interface SettingsMap {
   ABSENSI_RADIUS_METER: string;
   ABSENSI_BEBAS_LOKASI_USERS: string;
   ABSENSI_PENGINGAT_PULANG_MENIT: string;
+  KASBON_MAX_NOMINAL: string;
   [key: string]: string;
 }
 

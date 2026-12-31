@@ -38,6 +38,8 @@ import type {
   DashboardOverdueItem,
   DashboardSummary,
   GajiSlip,
+  KasbonRecord,
+  KasbonStatus,
   PaymentMethod,
   Pelanggan,
   Pembayaran,
@@ -106,6 +108,7 @@ const DEFAULT_SETTINGS_ENTRIES: Array<[string, string]> = [
   ['ABSENSI_RADIUS_METER', '100'],
   ['ABSENSI_BEBAS_LOKASI_USERS', '[]'],
   ['ABSENSI_PENGINGAT_PULANG_MENIT', '15'],
+  ['KASBON_MAX_NOMINAL', '0'],
 ];
 
 // Client-side PBKDF2-SHA256 password hashing for custom username accounts
@@ -290,7 +293,7 @@ async function replicateAllowedEmailsToSubcollections(
   allowedEmails: string[],
   options?: { bestEffort?: boolean }
 ): Promise<void> {
-  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi', 'tarifGaji'] as const;
+  const subsWithUpdatedAt = ['staff', 'pelanggan', 'pengaturan', 'absensi', 'tarifGaji', 'kasbon'] as const;
   const subsWithoutUpdatedAt = ['pembayaran', 'pengeluaran', 'pemasukan', 'gaji'] as const;
 
   const ops: Array<{ ref: ReturnType<typeof doc>; withUpdatedAt: boolean }> = [];
@@ -1274,6 +1277,68 @@ export function subscribeTarifGaji(
       cb(list);
     },
     (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribeKasbon(
+  ownerUid: string,
+  cb: (list: KasbonRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = `workspaces/${ownerUid}/kasbon`;
+  const q = buildMemberListQuery(ownerUid, 'kasbon');
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: KasbonRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const roleRaw = String(d.role || 'Teknisi');
+        const role: UserRole =
+          roleRaw === 'Admin' || roleRaw === 'Kasir' || roleRaw === 'Teknisi' ? roleRaw : 'Teknisi';
+        const statusRaw = String(d.status || 'Belum Dipotong');
+        const status: KasbonStatus =
+          statusRaw === 'Sudah Dipotong'
+            ? 'Sudah Dipotong'
+            : statusRaw === 'Dicicil'
+            ? 'Dicicil'
+            : 'Belum Dipotong';
+        const nominal = Number(d.nominal) || 0;
+        const totalDipotong =
+          typeof d.totalDipotong === 'number' && Number.isFinite(d.totalDipotong)
+            ? Math.max(0, Math.min(nominal, d.totalDipotong))
+            : status === 'Sudah Dipotong'
+            ? nominal
+            : 0;
+        const sisaNominal =
+          typeof d.sisaNominal === 'number' && Number.isFinite(d.sisaNominal)
+            ? Math.max(0, Math.min(nominal, d.sisaNominal))
+            : Math.max(0, nominal - totalDipotong);
+        return {
+          ID_Kasbon: String(d.idKasbon || docSnap.id),
+          Tanggal: String(d.tanggal || ''),
+          ID_User: String(d.idUser || ''),
+          Nama_Karyawan: String(d.namaKaryawan || ''),
+          Role: role,
+          Nominal: nominal,
+          Sisa_Nominal: sisaNominal,
+          Total_Dipotong: totalDipotong,
+          ID_Pengeluaran: typeof d.idPengeluaran === 'string' ? d.idPengeluaran : '',
+          Keterangan: String(d.keterangan || ''),
+          Status: status,
+          ID_Slip_Potongan: String(d.idSlipPotongan || ''),
+          Tanggal_Potong: String(d.tanggalPotong || ''),
+          Dicatat_Oleh: String(d.dicatatOleh || ''),
+        };
+      });
+      list.sort(
+        (a, b) => b.Tanggal.localeCompare(a.Tanggal) || b.ID_Kasbon.localeCompare(a.ID_Kasbon)
+      );
+      cb(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, path);
+    }
   );
 }
 
@@ -3075,8 +3140,16 @@ export async function createGajiSlipDoc(
     Catatan: string;
     Dibayar_Oleh: string;
     Catat_Ke_Pengeluaran: boolean;
+    Kasbon_Ids?: string[];
+    Kasbon_Deductions?: Array<{
+      ID_Kasbon: string;
+      Nominal_Potong: number;
+      Nominal_Asli: number;
+      Total_Dipotong_Sebelumnya: number;
+    }>;
+    All_Pemasukan?: Pemasukan[];
   }
-): Promise<{ slip: GajiSlip; shortPublicId: string; expenseId: string }> {
+): Promise<{ slip: GajiSlip; shortPublicId: string; expenseId: string; kasbonIncomeId: string }> {
   const cleanDate = cleanStr(input.Tanggal_Bayar, 10);
   const periodeMulai = cleanStr(input.Periode_Mulai, 10);
   const periodeSelesai = cleanStr(input.Periode_Selesai, 10);
@@ -3116,14 +3189,37 @@ export async function createGajiSlipDoc(
   }
   const idSlip = `${dayPrefix}${String(maxSlipSeq + 1).padStart(3, '0')}`;
 
+  const normalizedKasbonDeductions = (input.Kasbon_Deductions || [])
+    .map((d) => {
+      const id = cleanId(d.ID_Kasbon, 64);
+      const nominalAsli = Math.max(0, Math.round(Number(d.Nominal_Asli) || 0));
+      const prevDipotong = Math.max(0, Math.round(Number(d.Total_Dipotong_Sebelumnya) || 0));
+      const maxSisa = Math.max(0, nominalAsli - prevDipotong);
+      const potong = Math.max(0, Math.min(maxSisa, Math.round(Number(d.Nominal_Potong) || 0)));
+      return { id, nominalAsli, prevDipotong, potong };
+    })
+    .filter((d) => d.id.length >= 5 && d.potong > 0);
+  const kasbonTotalDeducted = normalizedKasbonDeductions.reduce((s, d) => s + d.potong, 0);
+  const effectiveExpenseNominal = Math.max(0, totalGaji + kasbonTotalDeducted);
+
   let expenseId = '';
-  if (input.Catat_Ke_Pengeluaran && totalGaji > 0) {
+  if (input.Catat_Ke_Pengeluaran && effectiveExpenseNominal > 0) {
     let maxExpSeq = 0;
     for (const e of allExpenses) {
       const m = e.ID_Pengeluaran.match(/(\d+)$/);
       if (m) maxExpSeq = Math.max(maxExpSeq, parseInt(m[1], 10));
     }
     expenseId = `EXP-${String(maxExpSeq + 1).padStart(3, '0')}`;
+  }
+
+  let kasbonIncomeId = '';
+  if (input.Catat_Ke_Pengeluaran && kasbonTotalDeducted > 0) {
+    let maxInSeq = 0;
+    for (const inc of input.All_Pemasukan || []) {
+      const m = inc.ID_Pemasukan.match(/(\d+)$/);
+      if (m) maxInSeq = Math.max(maxInSeq, parseInt(m[1], 10));
+    }
+    kasbonIncomeId = `IN-${String(maxInSeq + 1).padStart(3, '0')}`;
   }
 
   const roleValid: UserRole = ['Admin', 'Kasir', 'Teknisi'].includes(input.Role) ? input.Role : 'Kasir';
@@ -3177,14 +3273,69 @@ export async function createGajiSlipDoc(
         tanggal: cleanDate,
         kategori: 'Gaji & Operasional',
         keterangan: cleanUtf8Str(
-          `Gaji ${namaKaryawan} (${jumlahHari} hari · ${periodeMulai} s/d ${periodeSelesai}) [${idSlip}]`,
+          `Gaji ${namaKaryawan} (${jumlahHari} hari · ${periodeMulai} s/d ${periodeSelesai})${
+            kasbonTotalDeducted > 0 ? ` · Pot. kasbon Rp ${kasbonTotalDeducted.toLocaleString('id-ID')}` : ''
+          } [${idSlip}]`,
           300
         ),
-        nominal: totalGaji,
+        nominal: effectiveExpenseNominal,
         ownerUid,
         allowedEmails,
         createdAt: serverTimestamp(),
       });
+    }
+
+    if (kasbonIncomeId && kasbonTotalDeducted > 0) {
+      const ksbSummary = normalizedKasbonDeductions
+        .map((d) => `${d.id} (Rp ${d.potong.toLocaleString('id-ID')})`)
+        .join(', ');
+      batch.set(doc(db, 'workspaces', ownerUid, 'pemasukan', kasbonIncomeId), {
+        idPemasukan: kasbonIncomeId,
+        tanggal: cleanDate,
+        kategori: 'Pengembalian Kasbon',
+        keterangan: cleanUtf8Str(
+          `Potongan/Cicilan Kasbon ${namaKaryawan}: ${ksbSummary} [${idSlip}]`,
+          300
+        ),
+        metodeBayar: metodeValid,
+        nominal: kasbonTotalDeducted,
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (normalizedKasbonDeductions.length > 0) {
+      for (const d of normalizedKasbonDeductions) {
+        const nextTotalDipotong = Math.min(d.nominalAsli, d.prevDipotong + d.potong);
+        const nextSisa = Math.max(0, d.nominalAsli - nextTotalDipotong);
+        const nextStatus: KasbonStatus = nextSisa === 0 ? 'Sudah Dipotong' : 'Dicicil';
+        batch.update(doc(db, 'workspaces', ownerUid, 'kasbon', d.id), {
+          status: nextStatus,
+          sisaNominal: nextSisa,
+          totalDipotong: nextTotalDipotong,
+          idSlipPotongan: idSlip,
+          tanggalPotong: cleanDate,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      const kasbonIdsToDeduct = Array.from(
+        new Set(
+          (input.Kasbon_Ids || [])
+            .map((id) => cleanId(id, 64))
+            .filter((id) => id.length >= 5)
+        )
+      );
+      for (const kasbonId of kasbonIdsToDeduct) {
+        batch.update(doc(db, 'workspaces', ownerUid, 'kasbon', kasbonId), {
+          status: 'Sudah Dipotong',
+          sisaNominal: 0,
+          idSlipPotongan: idSlip,
+          tanggalPotong: cleanDate,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
     await batch.commit();
@@ -3224,14 +3375,219 @@ export async function createGajiSlipDoc(
     // Slip already created in workspace; public snapshot sync can be retried when viewing/sharing
   }
 
-  return { slip, shortPublicId, expenseId };
+  return { slip, shortPublicId, expenseId, kasbonIncomeId };
+}
+
+export async function createKasbonDoc(
+  ownerUid: string,
+  allKasbon: KasbonRecord[],
+  input: {
+    Tanggal: string;
+    ID_User: string;
+    Nama_Karyawan: string;
+    Role: UserRole;
+    Nominal: number;
+    Keterangan: string;
+    Dicatat_Oleh: string;
+    Max_Kasbon?: number;
+    All_Expenses?: Pengeluaran[];
+    Catat_Ke_Keuangan?: boolean;
+  }
+): Promise<KasbonRecord> {
+  const cleanDate = cleanStr(input.Tanggal, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Format tanggal kasbon harus YYYY-MM-DD.');
+  }
+  const idUser = cleanId(input.ID_User, 64);
+  if (!idUser) {
+    throw new Error('Karyawan wajib dipilih.');
+  }
+  const nominal = Math.max(0, Math.round(Number(input.Nominal) || 0));
+  if (nominal <= 0) {
+    throw new Error('Nominal kasbon harus lebih dari Rp 0.');
+  }
+  const maxKasbon = Math.max(0, Math.round(Number(input.Max_Kasbon) || 0));
+  if (maxKasbon > 0) {
+    const activeTotal = allKasbon
+      .filter((k) => k.ID_User === idUser && k.Status !== 'Sudah Dipotong')
+      .reduce((sum, k) => {
+        const sisa =
+          typeof k.Sisa_Nominal === 'number' && Number.isFinite(k.Sisa_Nominal)
+            ? k.Sisa_Nominal
+            : Number(k.Nominal) || 0;
+        return sum + Math.max(0, sisa);
+      }, 0);
+    if (activeTotal + nominal > maxKasbon) {
+      const sisa = Math.max(0, maxKasbon - activeTotal);
+      throw new Error(
+        `Nominal melebihi batas maksimal kasbon. Sisa kuota Anda Rp ${sisa.toLocaleString('id-ID')} dari batas Rp ${maxKasbon.toLocaleString('id-ID')}.`
+      );
+    }
+  }
+
+  let maxNum = 0;
+  for (const item of allKasbon) {
+    const m = item.ID_Kasbon.match(/(\d+)$/);
+    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+  }
+  const newId = `KSB-${String(maxNum + 1).padStart(3, '0')}`;
+  const roleValid: UserRole =
+    input.Role === 'Admin' || input.Role === 'Kasir' || input.Role === 'Teknisi'
+      ? input.Role
+      : 'Teknisi';
+  const namaKaryawan = cleanUtf8Str(input.Nama_Karyawan || idUser, 120) || 'Karyawan';
+  const keterangan = cleanUtf8Str(input.Keterangan || '', 240);
+  const dicatatOleh = cleanUtf8Str(input.Dicatat_Oleh || namaKaryawan, 120) || namaKaryawan;
+
+  const shouldRecordExpense = input.Catat_Ke_Keuangan !== false;
+  let expenseId = '';
+  if (shouldRecordExpense) {
+    let maxExpSeq = 0;
+    for (const e of input.All_Expenses || []) {
+      const m = e.ID_Pengeluaran.match(/(\d+)$/);
+      if (m) maxExpSeq = Math.max(maxExpSeq, parseInt(m[1], 10));
+    }
+    expenseId = `EXP-${String(maxExpSeq + 1).padStart(3, '0')}`;
+  }
+
+  const path = `workspaces/${ownerUid}/kasbon/${newId}`;
+  try {
+    const allowedEmails = await getWorkspaceAllowedEmails(ownerUid);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'workspaces', ownerUid, 'kasbon', newId), {
+      idKasbon: newId,
+      tanggal: cleanDate,
+      idUser,
+      namaKaryawan,
+      role: roleValid,
+      nominal,
+      sisaNominal: nominal,
+      totalDipotong: 0,
+      idPengeluaran: expenseId,
+      keterangan,
+      status: 'Belum Dipotong',
+      idSlipPotongan: '',
+      tanggalPotong: '',
+      dicatatOleh,
+      ownerUid,
+      allowedEmails,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (expenseId) {
+      batch.set(doc(db, 'workspaces', ownerUid, 'pengeluaran', expenseId), {
+        idPengeluaran: expenseId,
+        tanggal: cleanDate,
+        kategori: 'Kasbon Karyawan',
+        keterangan: cleanUtf8Str(
+          `Kasbon ${namaKaryawan}${keterangan ? ` - ${keterangan}` : ''} [${newId}]`,
+          300
+        ),
+        nominal,
+        ownerUid,
+        allowedEmails,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return {
+    ID_Kasbon: newId,
+    Tanggal: cleanDate,
+    ID_User: idUser,
+    Nama_Karyawan: namaKaryawan,
+    Role: roleValid,
+    Nominal: nominal,
+    Sisa_Nominal: nominal,
+    Total_Dipotong: 0,
+    ID_Pengeluaran: expenseId,
+    Keterangan: keterangan,
+    Status: 'Belum Dipotong',
+    ID_Slip_Potongan: '',
+    Tanggal_Potong: '',
+    Dicatat_Oleh: dicatatOleh,
+  };
+}
+
+export async function deleteKasbonDoc(
+  ownerUid: string,
+  idKasbon: string,
+  idPengeluaran?: string
+): Promise<void> {
+  const cleanKasbonId = cleanId(idKasbon, 64);
+  const path = `workspaces/${ownerUid}/kasbon/${cleanKasbonId}`;
+  try {
+    let linkedExpId = cleanId(idPengeluaran || '', 64);
+    if (!linkedExpId) {
+      const kSnap = await getDoc(doc(db, 'workspaces', ownerUid, 'kasbon', cleanKasbonId)).catch(
+        () => null
+      );
+      if (kSnap && kSnap.exists()) {
+        linkedExpId = cleanId(String(kSnap.data().idPengeluaran || ''), 64);
+      }
+    }
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'workspaces', ownerUid, 'kasbon', cleanKasbonId));
+    if (linkedExpId) {
+      batch.delete(doc(db, 'workspaces', ownerUid, 'pengeluaran', linkedExpId));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 export async function deleteGajiSlipDoc(ownerUid: string, idSlip: string): Promise<void> {
   const cleanSlipId = cleanId(idSlip, 64);
   const path = `workspaces/${ownerUid}/gaji/${cleanSlipId}`;
   try {
-    await deleteDoc(doc(db, 'workspaces', ownerUid, 'gaji', cleanSlipId));
+    const [slipSnap, kasbonSnap, pemasukanSnap] = await Promise.all([
+      getDoc(doc(db, 'workspaces', ownerUid, 'gaji', cleanSlipId)).catch(() => null),
+      getDocs(buildMemberListQuery(ownerUid, 'kasbon')).catch(() => null),
+      getDocs(buildMemberListQuery(ownerUid, 'pemasukan')).catch(() => null),
+    ]);
+    const ketPotongan = slipSnap && slipSnap.exists() ? String(slipSnap.data().keteranganPotongan || '') : '';
+    const linkedKasbon = kasbonSnap
+      ? kasbonSnap.docs.filter((d) => String(d.data().idSlipPotongan || '') === cleanSlipId)
+      : [];
+    const linkedIncomes = pemasukanSnap
+      ? pemasukanSnap.docs.filter((d) =>
+          String(d.data().keterangan || '').includes(`[${cleanSlipId}]`)
+        )
+      : [];
+
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'workspaces', ownerUid, 'gaji', cleanSlipId));
+    for (const kDoc of linkedKasbon) {
+      const kd = kDoc.data();
+      const kId = String(kd.idKasbon || kDoc.id);
+      const nominalAsli = Number(kd.nominal) || 0;
+      const curDipotong =
+        typeof kd.totalDipotong === 'number' && Number.isFinite(kd.totalDipotong)
+          ? kd.totalDipotong
+          : nominalAsli;
+      const match = ketPotongan.match(new RegExp(`${kId}\\s*\\(Rp\\s*([\\d.]+)\\)`));
+      const revertedAmt = match ? Number(match[1].replace(/\./g, '')) || 0 : curDipotong;
+      const nextTotalDipotong = Math.max(0, Math.min(nominalAsli, curDipotong - revertedAmt));
+      const nextSisa = Math.max(0, nominalAsli - nextTotalDipotong);
+      const nextStatus: KasbonStatus = nextTotalDipotong === 0 ? 'Belum Dipotong' : 'Dicicil';
+      batch.update(kDoc.ref, {
+        status: nextStatus,
+        sisaNominal: nextSisa,
+        totalDipotong: nextTotalDipotong,
+        idSlipPotongan: nextTotalDipotong === 0 ? '' : String(kd.idSlipPotongan || ''),
+        tanggalPotong: nextTotalDipotong === 0 ? '' : String(kd.tanggalPotong || ''),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const inDoc of linkedIncomes) {
+      batch.delete(inDoc.ref);
+    }
+    await batch.commit();
+
     const publicCode = buildShortGajiCode(ownerUid, cleanSlipId);
     await deleteDoc(doc(db, 'publicGajiSlips', publicCode)).catch(() => {});
   } catch (err) {
@@ -4236,7 +4592,7 @@ export async function resetWorkspaceToFreshDoc(
 
   const path = `workspaces/${ownerUid}`;
   try {
-    const [custSnap, paySnap, inSnap, expSnap, staffSnap, absensiSnap, tarifSnap, gajiSnap] =
+    const [custSnap, paySnap, inSnap, expSnap, staffSnap, absensiSnap, tarifSnap, kasbonSnap, gajiSnap] =
       await Promise.all([
         getDocs(buildMemberListQuery(ownerUid, 'pelanggan')),
         getDocs(buildMemberListQuery(ownerUid, 'pembayaran')),
@@ -4245,6 +4601,7 @@ export async function resetWorkspaceToFreshDoc(
         getDocs(buildMemberListQuery(ownerUid, 'staff')),
         getDocs(buildMemberListQuery(ownerUid, 'absensi')),
         getDocs(buildMemberListQuery(ownerUid, 'tarifGaji')),
+        getDocs(buildMemberListQuery(ownerUid, 'kasbon')).catch(() => ({ docs: [] })),
         getDocs(buildMemberListQuery(ownerUid, 'gaji')),
       ]);
 
@@ -4330,6 +4687,7 @@ export async function resetWorkspaceToFreshDoc(
       ...expSnap.docs.map((d) => d.ref),
       ...absensiSnap.docs.map((d) => d.ref),
       ...tarifSnap.docs.map((d) => d.ref),
+      ...kasbonSnap.docs.map((d) => d.ref),
       ...gajiSnap.docs.map((d) => d.ref),
       ...publicRefsToDelete,
       ...staffRefsToDelete,

@@ -36,6 +36,7 @@ import {
   listAccessibleWorkspaces,
   subscribeAbsensi,
   subscribeGaji,
+  subscribeKasbon,
   subscribePelanggan,
   subscribePemasukan,
   subscribePembayaran,
@@ -112,6 +113,7 @@ import {
 import type {
   AbsensiRecord,
   GajiSlip,
+  KasbonRecord,
   Pelanggan,
   Pemasukan,
   Pembayaran,
@@ -400,6 +402,8 @@ export default function App() {
   const [pemasukanList, setPemasukanList] = useState<Pemasukan[]>([]);
   const [tarifGajiList, setTarifGajiList] = useState<TarifGaji[]>([]);
   const [gajiList, setGajiList] = useState<GajiSlip[]>([]);
+  const [kasbonList, setKasbonList] = useState<KasbonRecord[]>([]);
+  const [kasbonSyncError, setKasbonSyncError] = useState('');
   const [gajiToast, setGajiToast] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -1109,6 +1113,21 @@ export default function App() {
       );
     });
 
+    const unsub10 = subscribeKasbon(
+      uid,
+      (nextList) => {
+        setKasbonSyncError('');
+        setKasbonList(
+          user.Role === 'Admin'
+            ? nextList
+            : nextList.filter((k) => k.ID_User === user.ID_User)
+        );
+      },
+      (err) => {
+        setKasbonSyncError(err instanceof Error ? err.message : String(err || ''));
+      }
+    );
+
     return () => {
       setPelangganLoadedUid('');
       setPembayaranLoadedUid('');
@@ -1128,6 +1147,7 @@ export default function App() {
       unsub7();
       unsub8();
       unsub9();
+      unsub10();
     };
   }, [firebaseUser?.uid, user?.ID_User, user?.Role, activeWorkspaceUid]);
 
@@ -2330,6 +2350,9 @@ export default function App() {
               currentUser={user}
               staffUsers={staffUsers}
               absensiList={absensiList}
+              kasbonList={kasbonList}
+              allExpenses={pengeluaranList}
+              kasbonSyncError={kasbonSyncError}
               settings={settings}
               syncError={absensiSyncError}
             />
@@ -2347,7 +2370,9 @@ export default function App() {
                   ? gajiList
                   : gajiList.filter((slip) => slip.ID_User === user.ID_User)
               }
+              kasbonList={kasbonList}
               allExpenses={pengeluaranList}
+              allPemasukan={pemasukanList}
               settings={settings as SettingsMap}
               onNotify={(msg, type = 'success') => {
                 setGajiToast({ type, text: msg });

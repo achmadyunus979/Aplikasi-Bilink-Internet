@@ -56,6 +56,7 @@ interface PengeluaranLaporanViewProps {
 
 const INCOME_CATEGORIES = [
   'Pasang Baru (PSB)',
+  'Pengembalian Kasbon',
   'Penjualan Perangkat',
   'Tambah Modal',
   'Jasa Instalasi / Maintenance',
@@ -67,6 +68,7 @@ const EXPENSE_CATEGORIES = [
   'Maintenance Kabel',
   'Listrik & Tower',
   'Gaji & Operasional',
+  'Kasbon Karyawan',
   'Lainnya',
 ] as const;
 
