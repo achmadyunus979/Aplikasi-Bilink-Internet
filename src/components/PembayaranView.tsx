@@ -34,9 +34,10 @@ import {
   formatShortDateId,
   formatUserFriendlyError,
   getCurrentMonth,
+  getEarliestTransactionMonth,
   getMonthRange,
   getTodayDate,
-  isMonthBeforeInstall,
+  isCustomerBillableInMonth,
   parseBankList,
 } from '../utils/format.ts';
 import {
@@ -177,27 +178,36 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     [customerByIdMap, selectedId]
   );
 
+  const currentRealMonth = getCurrentMonth();
+
+  const earliestTxMonth = useMemo(
+    () => getEarliestTransactionMonth(allTransactions),
+    [allTransactions]
+  );
+
   const leftCounts = useMemo(() => {
     let lunas = 0;
     let belum = 0;
     for (const c of customers) {
       if (paidCustomerIdsForPayMonth.has(c.ID_Pelanggan)) lunas++;
-      else if (c.Status_Layanan !== 'Nonaktif' && !isMonthBeforeInstall(payMonth, c.Tanggal_Pemasangan)) {
+      else if (
+        c.Status_Layanan !== 'Nonaktif' &&
+        isCustomerBillableInMonth(c, payMonth, earliestTxMonth, currentRealMonth)
+      ) {
         belum++;
       }
     }
     return { lunas, belum };
-  }, [customers, paidCustomerIdsForPayMonth, payMonth]);
+  }, [customers, paidCustomerIdsForPayMonth, payMonth, earliestTxMonth, currentRealMonth]);
 
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return customers.filter((c) => {
       const isPaid = paidCustomerIdsForPayMonth.has(c.ID_Pelanggan);
+      const isBillable = isCustomerBillableInMonth(c, payMonth, earliestTxMonth, currentRealMonth);
+      if (!isPaid && !isBillable) return false;
       if (leftStatusFilter === 'LUNAS' && !isPaid) return false;
-      if (
-        leftStatusFilter === 'BELUM_LUNAS' &&
-        (isPaid || c.Status_Layanan === 'Nonaktif' || isMonthBeforeInstall(payMonth, c.Tanggal_Pemasangan))
-      ) {
+      if (leftStatusFilter === 'BELUM_LUNAS' && (isPaid || c.Status_Layanan === 'Nonaktif')) {
         return false;
       }
       if (!q) return true;
@@ -212,7 +222,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         nameWithAddress.includes(q)
       );
     });
-  }, [customers, customerSearch, leftStatusFilter, paidCustomerIdsForPayMonth, payMonth]);
+  }, [customers, customerSearch, leftStatusFilter, paidCustomerIdsForPayMonth, payMonth, earliestTxMonth, currentRealMonth]);
 
   const targetMonths = useMemo(() => getMonthRange(payMonth, monthCount), [payMonth, monthCount]);
 
@@ -236,9 +246,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       (c) =>
         c.Status_Layanan !== 'Nonaktif' &&
         !paidCustomerMapForBulan.has(c.ID_Pelanggan) &&
-        !isMonthBeforeInstall(bulan, c.Tanggal_Pemasangan)
+        isCustomerBillableInMonth(c, bulan, earliestTxMonth, currentRealMonth)
     );
-  }, [customers, paidCustomerMapForBulan, bulan]);
+  }, [customers, paidCustomerMapForBulan, bulan, earliestTxMonth, currentRealMonth]);
 
   const summaryStats = useMemo(() => {
     const paidTotal = transactions.reduce((sum, t) => sum + Number(t.Nominal_Bayar || 0), 0);
@@ -280,7 +290,16 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     });
   }, [transactions, trxSearch, customerByIdMap]);
 
-  const currentRealMonth = getCurrentMonth();
+  useEffect(() => {
+    if (!selectedId) return;
+    const cust = customerByIdMap.get(selectedId);
+    if (!cust) return;
+    const isPaid = paidCustomerMapForBulan.has(selectedId);
+    if (!isPaid && !isCustomerBillableInMonth(cust, bulan, earliestTxMonth, currentRealMonth)) {
+      setSelectedId('');
+      setNominal(0);
+    }
+  }, [bulan, customerByIdMap, earliestTxMonth, currentRealMonth]);
 
   // Auto-select single matching customer when searching (prevents nominal staying 0 on 1-result search)
   useEffect(() => {
@@ -592,7 +611,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
             {formatRupiah(summaryStats.unpaidTotal)}
           </div>
           <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-            {summaryStats.unpaidCount} pelanggan belum bayar · Klik untuk filter
+            {summaryStats.unpaidCount === 0 && summaryStats.paidCount === 0
+              ? 'Tidak ada tagihan pada periode ini'
+              : `${summaryStats.unpaidCount} pelanggan belum bayar · Klik untuk filter`}
           </div>
         </button>
 
@@ -679,7 +700,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
             <div className="max-h-44 overflow-y-auto rounded-lg border border-[var(--border-hairline)] divide-y divide-[var(--border-hairline)]">
               {filteredCustomers.length === 0 && (
                 <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                  Tidak ada pelanggan pada filter ini.
+                  Belum ada pelanggan terpasang pada periode {formatBulanLabel(payMonth)}.
                 </div>
               )}
               {filteredCustomers.map((c) => {
@@ -754,6 +775,14 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                     {selectedCustomer.Status_Layanan === 'Isolir' && ' (Akan aktif otomatis)'}
                   </span>
                 </div>
+                {selectedCustomer.Tanggal_Pemasangan && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-muted)]">Tanggal Pemasangan</span>
+                    <span className="font-semibold text-right">
+                      {formatShortDateId(selectedCustomer.Tanggal_Pemasangan)}
+                    </span>
+                  </div>
+                )}
                 {selectedCustomer.Janji_Bayar && (
                   <div className="flex items-start justify-between gap-2 pt-1 text-sky-600 dark:text-sky-400">
                     <span className="inline-flex items-center gap-1 shrink-0">
@@ -1054,7 +1083,11 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                     {filteredUnpaidCustomers.length === 0 && (
                       <tr>
                         <td colSpan={5} className="py-6 text-center text-[var(--text-muted)]">
-                          Semua pelanggan aktif sudah lunas pada periode {formatBulanLabel(bulan)}.
+                          {trxSearch.trim()
+                            ? 'Tidak ada tagihan belum lunas yang cocok dengan pencarian.'
+                            : unpaidCustomersForBulan.length === 0 && transactions.length === 0
+                            ? `Belum ada tagihan atau pelanggan terpasang pada periode ${formatBulanLabel(bulan)}.`
+                            : `Semua pelanggan aktif sudah lunas pada periode ${formatBulanLabel(bulan)}.`}
                         </td>
                       </tr>
                     )}
@@ -1077,6 +1110,11 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                             Jatuh tempo tgl {cust.Tanggal_Jatuh_Tempo}
                             {cust.Janji_Bayar ? ` · Janji ${formatShortDateId(cust.Janji_Bayar)}` : ''}
                           </div>
+                          {cust.Tanggal_Pemasangan && (
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              Pasang: {formatShortDateId(cust.Tanggal_Pemasangan)}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <span

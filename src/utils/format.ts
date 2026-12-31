@@ -79,6 +79,35 @@ export function isMonthBeforeInstall(
   return ym < installMonth;
 }
 
+export function getEarliestTransactionMonth(
+  transactions: Pick<Pembayaran, 'Bulan_Tagihan'>[]
+): string | null {
+  let earliest: string | null = null;
+  for (const t of transactions) {
+    const ym = String(t.Bulan_Tagihan || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    if (!earliest || ym < earliest) earliest = ym;
+  }
+  return earliest;
+}
+
+export function isCustomerBillableInMonth(
+  customer: Pick<Pelanggan, 'Tanggal_Pemasangan'>,
+  ym: string,
+  earliestTxMonth: string | null,
+  currentRealMonth: string = getCurrentMonth()
+): boolean {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return true;
+  const installMonth = getInstallMonth(customer.Tanggal_Pemasangan);
+  if (installMonth) {
+    return ym >= installMonth;
+  }
+  if (ym < currentRealMonth && (!earliestTxMonth || ym < earliestTxMonth)) {
+    return false;
+  }
+  return true;
+}
+
 export function getCurrentMonth(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -439,7 +468,7 @@ export function formatUserFriendlyError(err: unknown): string {
 
   if (/missing or insufficient permissions|permission-denied|permission_denied/i.test(parsedError)) {
     if (parsedPath.includes('/pelanggan')) {
-      return 'Gagal menyimpan pelanggan (izin Firestore ditolak). Jika aplikasi berjalan di Vercel dengan proyek Firebase sendiri, pastikan aturan firestore.rules terbaru (kolom mapsUrl, lat, lng & publicLocations) sudah di-Publish di Firebase Console → Firestore Database → Rules.';
+      return 'Gagal menyimpan pelanggan (izin Firestore ditolak). Jika aplikasi berjalan di Vercel dengan proyek Firebase sendiri, pastikan aturan firestore.rules terbaru (kolom tanggalPemasangan, mapsUrl, lat, lng & publicLocations) sudah di-Publish di Firebase Console → Firestore Database → Rules.';
     }
     return 'Izin akses Firestore ditolak. Pastikan Anda sudah login dengan akun berizin dan aturan firestore.rules terbaru sudah dipublikasikan di Firebase Console.';
   }

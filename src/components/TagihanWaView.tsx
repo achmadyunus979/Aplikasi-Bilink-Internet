@@ -33,11 +33,12 @@ import {
   formatRupiah,
   formatShortDateId,
   getCurrentMonth,
+  getEarliestTransactionMonth,
   getMonthEndDate,
   getMonthsBetweenDates,
   getMonthStartDate,
   getTodayDate,
-  isMonthBeforeInstall,
+  isCustomerBillableInMonth,
   normalizeWaNumber,
 } from '../utils/format.ts';
 import type { Pelanggan, Pembayaran, SettingsMap, UserRole } from '../types.ts';
@@ -163,6 +164,13 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
   const isGlobalCustomPeriod =
     globalStartDate !== getMonthStartDate(bulan) || globalEndDate !== getMonthEndDate(bulan);
 
+  const currentRealMonth = getCurrentMonth();
+
+  const earliestTxMonth = useMemo(
+    () => getEarliestTransactionMonth(allTransactions),
+    [allTransactions]
+  );
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
 
@@ -178,7 +186,11 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         );
         const monthsInRange = getMonthsBetweenDates(rawStartDate, rawEndDate);
         const rawAllMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
-        const allMonths = rawAllMonths.filter((ym) => !isMonthBeforeInstall(ym, c.Tanggal_Pemasangan));
+        const allMonths = rawAllMonths.filter(
+          (ym) =>
+            custPayMap.has(ym) ||
+            isCustomerBillableInMonth(c, ym, earliestTxMonth, currentRealMonth)
+        );
         if (allMonths.length === 0) return null;
         const allUnpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
 
@@ -253,7 +265,7 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
         }
         return true;
       });
-  }, [customers, customerPayByMonthMap, customRangeMap, globalStartDate, globalEndDate, bulan, statusFilter, search]);
+  }, [customers, customerPayByMonthMap, customRangeMap, globalStartDate, globalEndDate, bulan, statusFilter, search, earliestTxMonth, currentRealMonth]);
 
   const canManageJanji = userRole === 'Admin' || userRole === 'Kasir';
 
@@ -321,7 +333,9 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     const monthsInRange = getMonthsBetweenDates(sDate, eDate);
     const rawAllMonths = monthsInRange.length > 0 ? monthsInRange : [bulan];
     const allMonths = rawAllMonths.filter(
-      (ym) => !isMonthBeforeInstall(ym, rangeModalCustomer.Tanggal_Pemasangan)
+      (ym) =>
+        custPayMap.has(ym) ||
+        isCustomerBillableInMonth(rangeModalCustomer, ym, earliestTxMonth, currentRealMonth)
     );
     const unpaidInRange = allMonths.filter((ym) => !custPayMap.has(ym));
     const activeUnpaid =
@@ -408,6 +422,8 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
     modalEndDate,
     modalSelectedMonths,
     bulan,
+    earliestTxMonth,
+    currentRealMonth,
     tplTagihan,
     tplLunas,
     settings,
@@ -674,6 +690,15 @@ export const TagihanWaView: React.FC<TagihanWaViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-[var(--text-muted)]">
+                      {search.trim()
+                        ? 'Tidak ada pelanggan yang cocok dengan pencarian pada periode ini.'
+                        : `Belum ada tagihan atau pelanggan terpasang pada periode ${formatBulanLabel(bulan)}.`}
+                    </td>
+                  </tr>
+                )}
                 {rows.map((row) => {
                   const {
                     pelanggan,

@@ -25,7 +25,6 @@ import {
   getMonthRange,
   getMonthStartDate,
   getTodayDate,
-  isMonthBeforeInstall,
   isValidCoordPair,
   normalizeMapsUrlInput,
   normalizeWaNumber,
@@ -1356,10 +1355,14 @@ export function computeDashboardSummary(
   const earliestPaidByCustomer = new Map<string, string>();
   const prevMonth = addMonthsToYm(bulan, -1);
   let hasPrevMonthPayments = false;
+  let earliestGlobalTxMonth: string | null = null;
 
   for (const p of pembayaranList) {
     if (!/^\d{4}-\d{2}$/.test(p.Bulan_Tagihan)) continue;
     if (p.Bulan_Tagihan === prevMonth) hasPrevMonthPayments = true;
+    if (!earliestGlobalTxMonth || p.Bulan_Tagihan < earliestGlobalTxMonth) {
+      earliestGlobalTxMonth = p.Bulan_Tagihan;
+    }
     let paidSet = paidMonthsByCustomer.get(p.ID_Pelanggan);
     if (!paidSet) {
       paidSet = new Set<string>();
@@ -1394,8 +1397,14 @@ export function computeDashboardSummary(
     const installDay = installMonth ? Number(installDate.slice(8, 10)) || 1 : 1;
     const dueDay = Math.min(28, Math.max(1, Math.round(Number(c.Tanggal_Jatuh_Tempo) || 10)));
     const isBillableMonth = (ymKey: string): boolean => {
-      if (installMonth && ymKey < installMonth) return false;
-      if (installMonth && ymKey === installMonth && dueDay < installDay) return false;
+      if (installMonth) {
+        if (ymKey < installMonth) return false;
+        if (ymKey === installMonth && dueDay < installDay) return false;
+        return true;
+      }
+      if (ymKey < currentMonth && (!earliestGlobalTxMonth || ymKey < earliestGlobalTxMonth)) {
+        return false;
+      }
       return true;
     };
     const unpaidMonths: string[] = [];
@@ -1808,7 +1817,11 @@ export async function savePelangganDoc(
         updates.tanggalJatuhTempo = Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10)));
       }
       if (payload.Tanggal_Pemasangan !== undefined) {
-        updates.tanggalPemasangan = cleanInstallDate(payload.Tanggal_Pemasangan);
+        const cleanInstall = cleanInstallDate(payload.Tanggal_Pemasangan);
+        const prevInstall = prevCust?.Tanggal_Pemasangan || '';
+        if (cleanInstall !== prevInstall) {
+          updates.tanggalPemasangan = cleanInstall;
+        }
       }
       if (payload.Status_Layanan !== undefined) {
         updates.statusLayanan = ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
@@ -1862,7 +1875,7 @@ export async function savePelangganDoc(
       const createdStatus: ServiceStatus = ['Aktif', 'Isolir', 'Nonaktif'].includes(String(payload.Status_Layanan))
         ? (payload.Status_Layanan as ServiceStatus)
         : 'Aktif';
-      await setDoc(ref, {
+      const newDocData: Record<string, unknown> = {
         idPelanggan: id,
         nama: cleanUtf8Str(payload.Nama, 120) || 'Pelanggan',
         alamat: cleanUtf8Str(payload.Alamat, 300),
@@ -1870,7 +1883,7 @@ export async function savePelangganDoc(
         paketInternet: cleanUtf8Str(payload.Paket_Internet || 'Home 20 Mbps', 100) || 'Home 20 Mbps',
         hargaLangganan: Math.max(0, Number(payload.Harga_Langganan) || 0),
         tanggalJatuhTempo: Math.min(28, Math.max(1, Math.round(Number(payload.Tanggal_Jatuh_Tempo) || 10))),
-        tanggalPemasangan,
+        ...(tanggalPemasangan ? { tanggalPemasangan } : {}),
         statusLayanan: createdStatus,
         janjiBayar,
         catatanJanjiBayar,
@@ -1881,7 +1894,8 @@ export async function savePelangganDoc(
         allowedEmails,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      await setDoc(ref, newDocData);
       if (createdStatus === 'Aktif') {
         markManualActiveOverride(ownerUid, id);
       }
@@ -3809,10 +3823,10 @@ export async function importAllSheetsToFirestore(
         if (existingCustIds.has(id)) {
           ops.push({ type: 'update', ref, data: fields, approxBytes: estimateDocBytes(fields) });
         } else {
-          const data = {
+          const data: Record<string, unknown> = {
             idPelanggan: id,
             ...fields,
-            tanggalPemasangan,
+            ...(tanggalPemasangan ? { tanggalPemasangan } : {}),
             ownerUid,
             allowedEmails,
             createdAt: serverTimestamp(),
