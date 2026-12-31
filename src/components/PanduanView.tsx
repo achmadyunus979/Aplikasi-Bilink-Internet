@@ -82,8 +82,8 @@ const WORKFLOW_BY_ROLE: Record<UserRole, WorkflowItem[]> = {
     },
     {
       step: '04',
-      title: 'Keuangan, Gaji & Laporan',
-      desc: 'Catat uang masuk/keluar, bayar gaji harian berbasis absensi valid, dan audit setoran.',
+      title: 'Keuangan, Kasbon, Gaji & Laporan',
+      desc: 'Kelola kasbon, arus kas & bank tujuan, bayar gaji harian beserta cicilan kasbon, dan audit setoran.',
       targetKey: 'keuangan',
     },
   ],
@@ -108,8 +108,8 @@ const WORKFLOW_BY_ROLE: Record<UserRole, WorkflowItem[]> = {
     },
     {
       step: '04',
-      title: 'Catat Bayar & Absen Pulang',
-      desc: 'Input pelunasan Tunai/Transfer/QRIS, cetak struk thermal, lalu absen pulang sebelum 23:59.',
+      title: 'Catat Bayar, Kasbon & Pulang',
+      desc: 'Input pelunasan Tunai/Transfer/QRIS, cetak struk thermal, ajukan kasbon bila perlu, lalu absen pulang sebelum 23:59.',
       targetKey: 'pembayaran',
     },
   ],
@@ -134,8 +134,8 @@ const WORKFLOW_BY_ROLE: Record<UserRole, WorkflowItem[]> = {
     },
     {
       step: '04',
-      title: 'Absen Pulang & Slip Gaji',
-      desc: 'Lakukan absen pulang sebelum Auto-Off pukul 23:59 dan cek rincian slip gaji pribadi Anda.',
+      title: 'Absen Pulang, Kasbon & Gaji',
+      desc: 'Lakukan absen pulang sebelum 23:59, ajukan/cek kasbon di Absensi, dan pantau slip gaji pribadi Anda.',
       targetKey: 'gaji',
     },
   ],
@@ -219,9 +219,9 @@ const GUIDE_SECTIONS: GuideSection[] = [
     icon: Users,
     steps: [
       {
-        title: 'Tambah Satuan atau Impor Excel/CSV',
+        title: 'Tambah Satuan, Tanggal Pemasangan atau Impor Excel/CSV',
         detail:
-          'Masuk ke menu Pelanggan lalu klik Tambah Pelanggan untuk input manual (Nama, No. WA otomatis dinormalisasi ke 628xxx, Alamat lengkap, Paket Internet, Harga, dan Tanggal Jatuh Tempo), atau gunakan Template Excel dan Impor Excel/CSV untuk input massal.',
+          'Masuk ke menu Pelanggan lalu klik Tambah Pelanggan untuk input manual (Nama, No. WA otomatis dinormalisasi ke 628xxx, Alamat lengkap, Paket Internet, Harga, Tanggal Pemasangan, dan Tanggal Jatuh Tempo), atau gunakan Template Excel dan Impor Excel/CSV untuk input massal. Tanggal Pemasangan memastikan bulan sebelum pemasangan tidak terbaca belum bayar atau Isolir.',
       },
       {
         title: 'Simpan Titik Lokasi / Link Google Maps',
@@ -231,11 +231,12 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         title: 'Pantau Isolir Otomatis & Ubah Status Manual',
         detail:
-          'Pelanggan Aktif yang melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir, lalu otomatis kembali Aktif setelah pelunasan dicatat. Admin juga dapat mengubah status langsung (Aktif, Isolir, Nonaktif) atau mengedit/menghapus data.',
+          'Pelanggan Aktif yang melewati tanggal jatuh tempo dan belum membayar tanpa Janji Bayar aktif akan otomatis berubah menjadi Isolir (mulai bulan pemasangannya), lalu otomatis kembali Aktif setelah pelunasan dicatat. Admin juga dapat mengubah status langsung (Aktif, Isolir, Nonaktif) atau mengedit/menghapus data.',
       },
     ],
     tips: [
       'Pastikan kolom Alamat diisi jelas (RT/RW/Dusun/Patokan) karena pencarian di menu Pelanggan, Tagihan WA, dan Pembayaran mendukung pencarian berdasarkan alamat.',
+      'Isi Tanggal Pemasangan dengan benar agar pelanggan baru tidak muncul sebagai tagihan belum lunas/isolir pada bulan sebelum tanggal pemasangan.',
     ],
   },
   {
@@ -331,6 +332,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       },
     ],
     tips: [
+      'Pelanggan baru hanya dimunculkan pada daftar tagihan mulai bulan pemasangannya, sehingga bulan sebelum pemasangan tidak tercatat sebagai belum bayar.',
       'Penghapusan riwayat transaksi yang sudah tersimpan hanya dapat dilakukan oleh Admin; jika Kasir keliru menginput data, segera hubungi Admin untuk penghapusan transaksi.',
     ],
   },
@@ -400,10 +402,46 @@ const GUIDE_SECTIONS: GuideSection[] = [
     ],
   },
   {
-    id: 'gaji-admin',
-    title: 'Mengatur Tarif Gaji Harian, Bayar Gaji & Nota Online',
+    id: 'kasbon-karyawan',
+    title: 'Kasbon Karyawan, Batas Maksimal & Sinkron Keuangan',
     summary:
-      'Tetapkan tarif harian per karyawan, hitung otomatis dari absensi yang memenuhi syarat, dan terbitkan slip gaji online.',
+      'Semua role bisa mencatat/mengajukan kasbon, Admin mengatur batas maksimal, dan nominal otomatis tersinkron ke Keuangan serta slip gaji.',
+    roles: ['Admin', 'Kasir', 'Teknisi'],
+    targetKey: 'absensi',
+    targetLabel: 'Buka Absensi (Kasbon)',
+    icon: Banknote,
+    steps: [
+      {
+        title: 'Ajukan atau Catat Kasbon di Tab Kasbon',
+        detail:
+          'Buka menu Absensi lalu pilih tab Kasbon. Semua role (Admin, Kasir, Teknisi) dapat mengisi tanggal, nominal, dan keperluan kasbon. Khusus Admin dapat memilih karyawan mana pun, sedangkan Kasir/Teknisi mencatat untuk akunnya sendiri.',
+      },
+      {
+        title: 'Atur Batas Maksimal Kasbon (Khusus Admin)',
+        detail:
+          'Admin dapat menetapkan batas maksimal total kasbon aktif per karyawan (jumlah sisa kasbon yang belum lunas). Isi 0 jika tidak ingin membatasi nominal kasbon.',
+      },
+      {
+        title: 'Otomatis Tercatat di Keuangan / Laporan',
+        detail:
+          'Setiap kasbon yang disimpan otomatis tercatat di Keuangan / Laporan sebagai Uang Keluar (kategori Kasbon Karyawan) lengkap dengan nama karyawan dan kode ID kasbon (EXP). Menghapus kasbon berstatus Belum Dipotong otomatis ikut menghapus catatan Uang Keluar terkait.',
+      },
+      {
+        title: 'Pantau Status Belum Dipotong, Dicicil & Sudah Dipotong',
+        detail:
+          'Status kasbon otomatis berubah menjadi Dicicil bila dipotong sebagian pada slip gaji (sisa otomatis tampil dan lanjut ke slip berikutnya), atau Sudah Dipotong bila sudah lunas seluruhnya.',
+      },
+    ],
+    tips: [
+      'Hanya kasbon berstatus Belum Dipotong (belum pernah dicicil) yang dapat dihapus langsung dari tab Kasbon.',
+      'Nominal sisa kuota kasbon selalu dihitung dari sisa saldo kasbon aktif yang belum terpotong gaji.',
+    ],
+  },
+  {
+    id: 'gaji-admin',
+    title: 'Tarif Gaji, Cicilan Kasbon Otomatis & Nota Online',
+    summary:
+      'Tetapkan tarif harian per karyawan, hitung absensi valid, ubah nominal cicilan kasbon, dan terbitkan slip gaji tersinkron Keuangan.',
     roles: ['Admin'],
     targetKey: 'gaji',
     targetLabel: 'Buka Menu Gaji',
@@ -420,20 +458,26 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Di tab Hitung & Bayar Gaji, pilih petugas serta tanggal mulai–selesai periode. Sistem otomatis menyaring tanggal absensi yang memenuhi syarat (absen masuk valid dan lokasi sesuai ketentuan Admin) serta belum pernah dibayarkan sebelumnya.',
       },
       {
-        title: 'Klik Bayar Gaji, Nota Online & Pencatatan Keuangan',
+        title: 'Atur Potongan atau Ubah Nominal Cicilan Kasbon',
         detail:
-          'Klik Bayar Gaji untuk menyimpan pembayaran. Sistem langsung menampilkan Nota Pembayaran Gaji Online (/g/...) yang siap dicetak atau dikirim via WhatsApp ke petugas, sekaligus otomatis mencatat nominal gaji sebagai Uang Keluar di menu Keuangan.',
+          'Seluruh kasbon aktif (Belum Dipotong maupun sisa Dicicil) tampil otomatis di bagian Potongan / Cicilan Kasbon. Admin dapat mencentang/melepas atau mengubah nominal pada kolom Potong Cicilan (Rp). Bila nominal cicilan lebih kecil dari sisa kasbon, status berubah menjadi Dicicil dan sisanya otomatis muncul di slip gaji berikutnya.',
+      },
+      {
+        title: 'Klik Bayar Gaji, Nota Online & Sinkronisasi Keuangan',
+        detail:
+          'Saat gaji dibayarkan dengan potongan kasbon, sistem otomatis mencatat Uang Keluar (Gaji & Operasional sebesar gaji sebelum potongan kasbon) sekaligus Uang Masuk (Pengembalian Kasbon) agar arus kas bersih tetap akurat tanpa terhitung ganda. Nota Pembayaran Gaji Online (/g/...) siap dicetak atau dikirim via WhatsApp.',
       },
     ],
     tips: [
       'Tanggal absensi yang sudah dibayarkan otomatis ditandai lunas sehingga tidak akan terhitung ganda pada pembayaran gaji periode berikutnya.',
+      'Jika slip gaji dihapus, saldo cicilan kasbon otomatis dikembalikan dan catatan Uang Masuk Pengembalian Kasbon terkait ikut terhapus.',
     ],
   },
   {
     id: 'gaji-staf',
     title: 'Melihat & Mengunduh Slip Gaji Saya',
     summary:
-      'Pantau riwayat pembayaran gaji pribadi, jumlah hari kerja yang memenuhi syarat, dan buka nota pembayaran online.',
+      'Pantau riwayat pembayaran gaji pribadi, jumlah hari kerja yang memenuhi syarat, potongan/cicilan kasbon, dan nota online.',
     roles: ['Kasir', 'Teknisi'],
     targetKey: 'gaji',
     targetLabel: 'Buka Slip Gaji Saya',
@@ -445,9 +489,9 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Masuk ke menu Gaji untuk melihat daftar seluruh slip gaji yang sudah dibayarkan Admin khusus untuk akun Anda. Demi privasi, sistem hanya menampilkan slip milik Anda dan tidak mengizinkan melihat slip gaji petugas lain.',
       },
       {
-        title: 'Periksa Rincian Hari Memenuhi Syarat & Tarif Harian',
+        title: 'Periksa Rincian Hari Memenuhi Syarat & Potongan Kasbon',
         detail:
-          'Pada setiap baris atau kartu riwayat slip gaji, cek periode tanggal kerja, jumlah hari absensi yang memenuhi syarat, tarif harian yang diterapkan, bonus/potongan bila ada, serta total nominal bersih yang diterima.',
+          'Pada setiap baris atau kartu riwayat slip gaji, cek periode tanggal kerja, jumlah hari absensi yang memenuhi syarat, tarif harian yang diterapkan, bonus, potongan/cicilan kasbon bila ada, serta total nominal bersih yang diterima.',
       },
       {
         title: 'Buka atau Cetak Nota Pembayaran Gaji Online',
@@ -457,6 +501,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
     ],
     tips: [
       'Jika ada hari kerja yang tidak masuk hitungan gaji, periksa status lokasi dan jam masuk Anda pada tab Riwayat Saya di menu Absensi.',
+      'Sisa kasbon yang masih dicicil dapat dipantau kapan saja di menu Absensi → tab Kasbon.',
     ],
   },
   {
@@ -480,9 +525,9 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Admin memiliki akses penuh termasuk Keuangan, Laporan, Username Petugas, Pengaturan ISP, tarif/pembayaran Gaji, dan ubah/hapus pelanggan. Kasir fokus pada Pembayaran, Tagihan WA, Absensi, dan melihat slip gajinya sendiri. Teknisi fokus pada Pelanggan (lihat peta & bagikan lokasi WA tanpa edit/hapus/ubah status), Absensi, dan melihat slip gajinya sendiri.',
       },
       {
-        title: 'Lihat Sandi, Ganti Sandi, atau Hapus Akun Staf',
+        title: 'Edit Nama Lengkap, Lihat/Ganti Sandi, atau Hapus Akun',
         detail:
-          'Gunakan tombol lihat sandi atau Ganti Sandi pada daftar akun bila petugas lupa kata sandi, dan gunakan hapus akun jika petugas sudah tidak aktif bertugas.',
+          'Admin dapat mengedit Nama Lengkap petugas langsung pada daftar akun, menggunakan tombol lihat sandi atau Ganti Sandi bila petugas lupa kata sandi, dan menghapus akun jika petugas sudah tidak aktif bertugas.',
       },
     ],
     tips: [
@@ -500,14 +545,14 @@ const GUIDE_SECTIONS: GuideSection[] = [
     icon: Wallet,
     steps: [
       {
-        title: 'Catat Uang Masuk & Uang Keluar di Form Arus Kas',
+        title: 'Catat Uang Masuk & Uang Keluar beserta Bank Tujuan',
         detail:
-          'Buka menu Keuangan, pilih tab Uang Masuk (misalnya biaya pasang baru PSB, penjualan router/perangkat, atau tambah modal) atau Uang Keluar (sewa upstream/bandwidth, kabel, listrik, gaji). Pilih kategori, metode pembayaran, nominal, lalu simpan ke Buku Kas.',
+          'Buka menu Keuangan, pilih tab Uang Masuk (biaya pasang baru PSB, penjualan perangkat, tambah modal, atau Pengembalian Kasbon) atau Uang Keluar (sewa upstream, kabel, listrik, gaji, atau Kasbon Karyawan). Pilih tombol metode penerimaan (Tunai, Transfer Bank beserta dropdown Pilih Rekening Bank Tujuan, atau QRIS), isi nominal, lalu simpan ke Buku Kas.',
       },
       {
         title: 'Pantau Ringkasan Saldo & Buku Kas Kronologis',
         detail:
-          'Pilih periode bulan di bagian atas untuk melihat total Pemasukan Tagihan, Uang Masuk Tambahan, Total Uang Keluar, dan Saldo Kas Bersih. Gunakan filter Semua, Kas Masuk, atau Uang Keluar serta kolom pencarian untuk meninjau mutasi.',
+          'Pilih periode bulan di bagian atas untuk melihat total Pemasukan Tagihan, Uang Masuk Tambahan, Total Uang Keluar, dan Saldo Kas Bersih. Gunakan filter Semua, Kas Masuk, atau Uang Keluar serta kolom pencarian untuk meninjau mutasi termasuk keterangan rekening bank dan referensi kasbon/slip gaji.',
       },
       {
         title: 'Ekspor Laporan Keuangan ke Excel',
@@ -516,7 +561,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       },
     ],
     tips: [
-      'Setiap pembayaran gaji melalui menu Gaji otomatis masuk sebagai entri Uang Keluar pada periode bulan terkait sehingga tidak perlu dicatat dua kali.',
+      'Kasbon baru otomatis tercatat sebagai Uang Keluar (Kasbon Karyawan), sedangkan potongan/cicilan kasbon saat penggajian otomatis menambah Uang Masuk (Pengembalian Kasbon) bersama pencatatan gaji (Gaji & Operasional) sehingga saldo bersih tetap tepat tanpa terhitung ganda.',
     ],
   },
   {
@@ -722,8 +767,8 @@ export const PanduanView: React.FC<PanduanViewProps> = ({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               userRole === 'Teknisi'
-                ? 'Cari langkah (contoh: peta, absensi, slip gaji)...'
-                : 'Cari langkah (contoh: bluetooth, WA, gaji, kas)...'
+                ? 'Cari langkah (contoh: peta, absensi, kasbon, slip gaji)...'
+                : 'Cari langkah (contoh: kasbon, cicilan, WA, gaji, bank)...'
             }
             className="w-full pl-8 pr-3 py-2 rounded-lg border app-surface text-xs"
           />
