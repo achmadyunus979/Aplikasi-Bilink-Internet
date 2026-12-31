@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -100,6 +100,22 @@ function parseBankTujuanParts(raw: string): { bankName: string; accountInfo: str
   return { bankName: trimmed, accountInfo: '' };
 }
 
+function extractBankFromKeterangan(
+  keterangan: string,
+  metode: string
+): { cleanKeterangan: string; bankTujuan: string } {
+  const raw = String(keterangan || '').trim();
+  if (metode !== 'Transfer Bank') {
+    return { cleanKeterangan: raw, bankTujuan: '' };
+  }
+  const match = raw.match(/^(.*?)\s*\[([^\[\]]+)\]\s*$/);
+  if (!match) return { cleanKeterangan: raw, bankTujuan: '' };
+  return {
+    cleanKeterangan: match[1].trim() || raw,
+    bankTujuan: match[2].trim(),
+  };
+}
+
 export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   ownerUid,
   mode,
@@ -120,6 +136,7 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
   const [inTanggal, setInTanggal] = useState(getTodayDate());
   const [inKategori, setInKategori] = useState<string>(INCOME_CATEGORIES[0]);
   const [inMetode, setInMetode] = useState<PaymentMethod>('Tunai');
+  const [inBankTujuan, setInBankTujuan] = useState('');
   const [inKeterangan, setInKeterangan] = useState('');
   const [inNominal, setInNominal] = useState(0);
 
@@ -237,10 +254,24 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     return { total, count };
   }, [customers, allTransactions, piutangBulan]);
 
+  const qrisEnabled = settings?.QRIS_DISPLAY_ENABLED !== 'false';
+
   const configuredBanks = useMemo(
     () => parseBankList(settings?.DAFTAR_BANK),
     [settings?.DAFTAR_BANK]
   );
+
+  useEffect(() => {
+    if (!qrisEnabled && inMetode === 'QRIS') {
+      setInMetode('Tunai');
+    }
+  }, [qrisEnabled, inMetode]);
+
+  useEffect(() => {
+    if (configuredBanks.length > 0 && !inBankTujuan) {
+      setInBankTujuan(`${configuredBanks[0].bank} - ${configuredBanks[0].noRek}`);
+    }
+  }, [configuredBanks, inBankTujuan]);
 
   const laporan = useMemo(() => {
     const petugasMap = new Map<string, { petugas: string; jumlah_trx: number; total: number }>();
@@ -501,13 +532,17 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
       }
 
       for (const inc of pemasukanTambahan) {
+        const { cleanKeterangan, bankTujuan } = extractBankFromKeterangan(
+          inc.Keterangan,
+          inc.Metode_Bayar
+        );
         items.push({
           id: inc.ID_Pemasukan,
           tanggal: inc.Tanggal,
           jenis: 'MASUK',
           entryType: 'pemasukan',
           judul: inc.Kategori,
-          subjudul: `${inc.Keterangan} · ${inc.Metode_Bayar}`,
+          subjudul: `${cleanKeterangan} · ${inc.Metode_Bayar}${bankTujuan ? ` (${bankTujuan})` : ''}`,
           nominal: Number(inc.Nominal) || 0,
           canDelete: true,
         });
@@ -550,10 +585,18 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
     setSaving(true);
     setError('');
     try {
+      const bankSuffix =
+        inMetode === 'Transfer Bank' && inBankTujuan.trim()
+          ? ` [${inBankTujuan.trim()}]`
+          : '';
+      const maxBaseLen = Math.max(1, 300 - bankSuffix.length);
+      const savedKeterangan = bankSuffix
+        ? `${cleanKet.slice(0, maxBaseLen).trim()}${bankSuffix}`
+        : cleanKet.slice(0, 300);
       await createPemasukanDoc(ownerUid, allPemasukan, {
         Tanggal: inTanggal,
         Kategori: inKategori,
-        Keterangan: cleanKet,
+        Keterangan: savedKeterangan,
         Metode_Bayar: inMetode,
         Nominal: inNominal,
       });
@@ -958,7 +1001,12 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                   </div>
                                 </div>
                               ))}
-                              {filteredIncomes.map((inc) => (
+                              {filteredIncomes.map((inc) => {
+                                const { cleanKeterangan, bankTujuan } = extractBankFromKeterangan(
+                                  inc.Keterangan,
+                                  inc.Metode_Bayar
+                                );
+                                return (
                                 <div
                                   key={inc.ID_Pemasukan}
                                   className="py-2 flex items-start justify-between gap-3 text-xs"
@@ -966,8 +1014,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                   <div className="min-w-0">
                                     <div className="font-semibold truncate">{inc.Kategori}</div>
                                     <div className="text-[11px] text-[var(--text-muted)] truncate">
-                                      {formatShortDateId(inc.Tanggal)} · {inc.Metode_Bayar} ·{' '}
-                                      {inc.Keterangan}
+                                      {formatShortDateId(inc.Tanggal)} · {inc.Metode_Bayar}
+                                      {bankTujuan ? ` (${bankTujuan})` : ''} · {cleanKeterangan}
                                     </div>
                                   </div>
                                   <div className="text-right shrink-0">
@@ -979,7 +1027,8 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                                     </div>
                                   </div>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -1111,17 +1160,50 @@ export const PengeluaranLaporanView: React.FC<PengeluaranLaporanViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-medium mb-1">Metode Penerimaan</label>
-                    <select
-                      value={inMetode}
-                      onChange={(e) => setInMetode(e.target.value as PaymentMethod)}
-                      className="w-full px-3 py-2 rounded-lg border app-surface-muted"
-                    >
-                      <option value="Tunai">Tunai (Cash)</option>
-                      <option value="Transfer Bank">Transfer Bank</option>
-                      <option value="QRIS">QRIS</option>
-                    </select>
+                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                      Metode Penerimaan
+                    </label>
+                    <div className={`grid gap-2 ${qrisEnabled ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                      {(qrisEnabled
+                        ? (['Tunai', 'Transfer Bank', 'QRIS'] as PaymentMethod[])
+                        : (['Tunai', 'Transfer Bank'] as PaymentMethod[])
+                      ).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setInMetode(m)}
+                          className={`py-2 px-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                            inMetode === m
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'app-surface-muted hover:opacity-80'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  {inMetode === 'Transfer Bank' && (
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                        Pilih Rekening Bank Tujuan
+                      </label>
+                      <select
+                        value={inBankTujuan}
+                        onChange={(e) => setInBankTujuan(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border app-surface-muted text-xs"
+                      >
+                        {configuredBanks.length === 0 && (
+                          <option value="Transfer Bank">Rekening Utama ISP</option>
+                        )}
+                        {configuredBanks.map((b, i) => (
+                          <option key={i} value={`${b.bank} - ${b.noRek}`}>
+                            {b.bank} · {b.noRek} (a.n {b.atasNama})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label className="block font-medium mb-1">Keterangan</label>
                     <input
