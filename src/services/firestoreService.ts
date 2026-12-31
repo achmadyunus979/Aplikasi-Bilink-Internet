@@ -3406,17 +3406,36 @@ export async function createKasbonDoc(
   if (nominal <= 0) {
     throw new Error('Nominal kasbon harus lebih dari Rp 0.');
   }
+  const shouldRecordExpense = input.Catat_Ke_Keuangan !== false;
+  const [kasbonSnap, pengeluaranSnap] = await Promise.all([
+    getDocs(buildMemberListQuery(ownerUid, 'kasbon')).catch(() => null),
+    shouldRecordExpense
+      ? getDocs(buildMemberListQuery(ownerUid, 'pengeluaran')).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
   const maxKasbon = Math.max(0, Math.round(Number(input.Max_Kasbon) || 0));
   if (maxKasbon > 0) {
-    const activeTotal = allKasbon
-      .filter((k) => k.ID_User === idUser && k.Status !== 'Sudah Dipotong')
-      .reduce((sum, k) => {
-        const sisa =
-          typeof k.Sisa_Nominal === 'number' && Number.isFinite(k.Sisa_Nominal)
-            ? k.Sisa_Nominal
-            : Number(k.Nominal) || 0;
-        return sum + Math.max(0, sisa);
-      }, 0);
+    const activeTotal = kasbonSnap
+      ? kasbonSnap.docs
+          .map((d) => d.data())
+          .filter((d) => String(d.idUser || '') === idUser && String(d.status || '') !== 'Sudah Dipotong')
+          .reduce((sum, d) => {
+            const sisa =
+              typeof d.sisaNominal === 'number' && Number.isFinite(d.sisaNominal)
+                ? d.sisaNominal
+                : Number(d.nominal) || 0;
+            return sum + Math.max(0, sisa);
+          }, 0)
+      : allKasbon
+          .filter((k) => k.ID_User === idUser && k.Status !== 'Sudah Dipotong')
+          .reduce((sum, k) => {
+            const sisa =
+              typeof k.Sisa_Nominal === 'number' && Number.isFinite(k.Sisa_Nominal)
+                ? k.Sisa_Nominal
+                : Number(k.Nominal) || 0;
+            return sum + Math.max(0, sisa);
+          }, 0);
     if (activeTotal + nominal > maxKasbon) {
       const sisa = Math.max(0, maxKasbon - activeTotal);
       throw new Error(
@@ -3426,6 +3445,13 @@ export async function createKasbonDoc(
   }
 
   let maxNum = 0;
+  if (kasbonSnap) {
+    for (const docSnap of kasbonSnap.docs) {
+      const kId = String(docSnap.data().idKasbon || docSnap.id);
+      const m = kId.match(/(\d+)$/);
+      if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+    }
+  }
   for (const item of allKasbon) {
     const m = item.ID_Kasbon.match(/(\d+)$/);
     if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
@@ -3439,10 +3465,16 @@ export async function createKasbonDoc(
   const keterangan = cleanUtf8Str(input.Keterangan || '', 240);
   const dicatatOleh = cleanUtf8Str(input.Dicatat_Oleh || namaKaryawan, 120) || namaKaryawan;
 
-  const shouldRecordExpense = input.Catat_Ke_Keuangan !== false;
   let expenseId = '';
   if (shouldRecordExpense) {
     let maxExpSeq = 0;
+    if (pengeluaranSnap) {
+      for (const docSnap of pengeluaranSnap.docs) {
+        const expId = String(docSnap.data().idPengeluaran || docSnap.id);
+        const m = expId.match(/(\d+)$/);
+        if (m) maxExpSeq = Math.max(maxExpSeq, parseInt(m[1], 10));
+      }
+    }
     for (const e of input.All_Expenses || []) {
       const m = e.ID_Pengeluaran.match(/(\d+)$/);
       if (m) maxExpSeq = Math.max(maxExpSeq, parseInt(m[1], 10));

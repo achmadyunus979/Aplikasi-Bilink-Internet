@@ -233,8 +233,8 @@ export const KasbonPanel: React.FC<KasbonPanelProps> = ({
   };
 
   const handleDeleteKasbon = async (item: KasbonRecord) => {
+    if (!isAdmin) return;
     if (item.Status !== 'Belum Dipotong') return;
-    if (!isAdmin && item.ID_User !== currentUser.ID_User) return;
     setDeletingId(item.ID_Kasbon);
     try {
       await deleteKasbonDoc(ownerUid, item.ID_Kasbon, item.ID_Pengeluaran);
@@ -539,13 +539,13 @@ export const KasbonPanel: React.FC<KasbonPanelProps> = ({
                   <th className="py-2.5 px-3 font-medium">Keterangan</th>
                   <th className="py-2.5 px-3 font-medium">Status</th>
                   <th className="py-2.5 px-3 font-medium text-right">Nominal</th>
-                  <th className="py-2.5 pl-3 font-medium text-right">Aksi</th>
+                  {isAdmin && <th className="py-2.5 pl-3 font-medium text-right">Aksi</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
                 {filteredKasbon.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-[var(--text-muted)]">
+                    <td colSpan={isAdmin ? 6 : 5} className="py-8 text-center text-[var(--text-muted)]">
                       Belum ada catatan kasbon pada filter ini.
                     </td>
                   </tr>
@@ -553,9 +553,7 @@ export const KasbonPanel: React.FC<KasbonPanelProps> = ({
                 {filteredKasbon.map((item) => {
                   const sisa = getRemainingKasbon(item);
                   const deducted = getDeductedKasbon(item);
-                  const canDelete =
-                    item.Status === 'Belum Dipotong' &&
-                    (isAdmin || item.ID_User === currentUser.ID_User);
+                  const canDelete = isAdmin && item.Status === 'Belum Dipotong';
                   return (
                     <tr key={item.ID_Kasbon} className="hover:bg-[var(--bg-surface-muted)]/50">
                       <td className="py-2.5 pr-3 whitespace-nowrap">
@@ -617,21 +615,23 @@ export const KasbonPanel: React.FC<KasbonPanelProps> = ({
                           <div className="font-bold">{formatRupiah(item.Nominal)}</div>
                         )}
                       </td>
-                      <td className="py-2.5 pl-3 text-right whitespace-nowrap">
-                        {canDelete ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteKasbon(item)}
-                            disabled={deletingId === item.ID_Kasbon}
-                            title="Hapus Kasbon"
-                            className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-[var(--text-muted)]">—</span>
-                        )}
-                      </td>
+                      {isAdmin && (
+                        <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                          {canDelete ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteKasbon(item)}
+                              disabled={deletingId === item.ID_Kasbon}
+                              title="Hapus Kasbon"
+                              className="p-1.5 rounded-lg border app-surface-muted text-red-500 hover:opacity-80 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-[var(--text-muted)]">—</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

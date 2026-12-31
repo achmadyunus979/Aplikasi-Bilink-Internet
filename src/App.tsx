@@ -625,6 +625,8 @@ export default function App() {
         setPemasukanList([]);
         setTarifGajiList([]);
         setGajiList([]);
+        setKasbonList([]);
+        setKasbonSyncError('');
         setAbsensiList([]);
         setAbsensiLoadedUid('');
         setAbsensiSyncError('');
@@ -901,6 +903,13 @@ export default function App() {
 
       const remoteExpenses = newExpenses.filter((exp) => {
         if (wasExpenseVoiceHandled(exp.ID_Pengeluaran)) return false;
+        if (
+          user.Role !== 'Admin' &&
+          (exp.Kategori === 'Kasbon Karyawan' || exp.Kategori === 'Gaji & Operasional')
+        ) {
+          markExpenseVoiceHandled([exp.ID_Pengeluaran]);
+          return false;
+        }
         if (isExpensePending(exp.Tanggal, exp.Kategori, exp.Nominal)) {
           markExpenseVoiceHandled([exp.ID_Pengeluaran]);
           return false;
@@ -1065,6 +1074,10 @@ export default function App() {
 
       const remoteIncomes = newIncomes.filter((inc) => {
         if (wasPemasukanVoiceHandled(inc.ID_Pemasukan)) return false;
+        if (user.Role !== 'Admin' && inc.Kategori === 'Pengembalian Kasbon') {
+          markPemasukanVoiceHandled([inc.ID_Pemasukan]);
+          return false;
+        }
         if (isPemasukanPending(inc.Tanggal, inc.Kategori, inc.Nominal)) {
           markPemasukanVoiceHandled([inc.ID_Pemasukan]);
           return false;
@@ -1630,6 +1643,8 @@ export default function App() {
     setPemasukanList([]);
     setTarifGajiList([]);
     setGajiList([]);
+    setKasbonList([]);
+    setKasbonSyncError('');
     setAbsensiList([]);
     setAbsensiLoadedUid('');
     setAbsensiSyncError('');
@@ -1648,6 +1663,9 @@ export default function App() {
     if (firebaseUser) {
       clearStaffSession(firebaseUser.uid);
     }
+    setKasbonList([]);
+    setKasbonSyncError('');
+    setGajiList([]);
     setUser(null);
     setActiveNav('dashboard');
     setMobileDrawerOpen(false);
@@ -1666,6 +1684,9 @@ export default function App() {
       safeStorageRemove(`${SHARE_UNLOCK_PREFIX}${firebaseUser.uid}`);
     }
     setUnlockedShareMap({});
+    setKasbonList([]);
+    setKasbonSyncError('');
+    setGajiList([]);
     setUser(null);
     setActiveNav('dashboard');
     setMobileDrawerOpen(false);
@@ -2466,6 +2487,8 @@ export default function App() {
                 setPemasukanList([]);
                 setTarifGajiList([]);
                 setGajiList([]);
+                setKasbonList([]);
+                setKasbonSyncError('');
                 setAbsensiList([]);
                 setPreselectedCustomer(null);
                 const freshMonth = getCurrentMonth();

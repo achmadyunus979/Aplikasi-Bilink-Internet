@@ -433,7 +433,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       },
     ],
     tips: [
-      'Hanya kasbon berstatus Belum Dipotong (belum pernah dicicil) yang dapat dihapus langsung dari tab Kasbon.',
+      'Hanya Admin yang dapat menghapus kasbon (khusus yang berstatus Belum Dipotong / belum pernah dicicil).',
       'Nominal sisa kuota kasbon selalu dihitung dari sisa saldo kasbon aktif yang belum terpotong gaji.',
     ],
   },
